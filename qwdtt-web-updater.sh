@@ -1,609 +1,342 @@
 #!/bin/sh
-# qwdtt-web-updater.sh — замена бинаря панели с настоящим бэкапом и автооткатом.
-#
-# Аргументы (обратно совместимы со старой версией):
-#   $1=NEWBIN(.new)  $2=FINALBIN  $3=BAKBIN  $4=PIDFILE  $5=LOGFILE  [$6=WANTSUM]
-#
-# ПЕРЕПИСАН 17.08.2026 после аварии на роутере владельца. Прежняя версия могла
-# оставить человека без панели без пути назад, и оставила: цепочка была такая —
-# в /tmp (это ОПЕРАТИВНАЯ память на Keenetic) кончилось место → скачивание дало
-# файл нулевой длины → ноль лёг поверх /opt/bin/qwdtt-web → откатываться было
-# нечем. Что именно было не так в прежнем скрипте:
-#
-#   1. Бэкап делался ПЕРЕИМЕНОВАНИЕМ (`mv FINALBIN BAKBIN`) — то есть боевой
-#      файл исчезал раньше, чем появлялся новый, и годность копии не проверялась
-#      вовсе. Плюс через 3 секунды бэкап УДАЛЯЛСЯ, даже если панель на самом деле
-#      уже не отвечала.
-#   2. Единственной проверкой нового файла было `-s` (непустой). Обрезанный
-#      наполовину бинарь её проходит.
-#   3. Признаком успеха считалось «процесс жив 3 секунды». Процесс может быть жив
-#      и не обслуживать порт; и наоборот, панель поднимается дольше 3 секунд.
-#   4. Лог панели при рестарте затирался (`> LOG`), поэтому причина падения
-#      исчезала вместе с падением.
-#
-# Порядок теперь такой: проверить новый файл → сделать и ПРОВЕРИТЬ бэкап →
-# подменить атомарно → поднять → убедиться, что панель ОТВЕЧАЕТ → при неудаче
-# вернуть бэкап и сказать об этом явным текстом. Ни один шаг не удаляет
-# единственную копию рабочего бинаря.
-#
-# Код возврата: 0 — обновлено и проверено; 1 — не обновлялось (боевой файл не
-# тронут); 2 — обновление откатано; 3 — откат НЕ УДАЛСЯ (нужны руки).
+# Derived from qwdtt-web-updater.sh SHA256
+# 0da7784f06ff274fd1f4e91ee5ced259aeb760c3097ca882c78be63541f35bf6.
+# Compatible invocation:
+#   [--consume] NEWBIN FINALBIN BAKBIN PIDFILE LOGFILE [SHA256]
+# A caller-supplied SHA authenticates no source by itself; it proves only that
+# the installed bytes match those the caller requested. Legacy calls without a
+# digest are accepted syntactically but refused before replacing the old panel.
 
-# --consume — «файл мой, можешь его забрать». По умолчанию ВЫКЛЮЧЕН.
-#
-# Правка 18.08.2026 по замечанию владельца: апдейтер удалял файл, который создал
-# не он. На прогоне это увидели дважды — и после отказа по месту, и после успеха
-# исчезал /tmp/qwdtt-run/web.v61, положенный туда человеком. Скрипт вправе
-# убирать только то, что создал сам; всё остальное убирает тот, кто создал.
-#
-# Поэтому теперь по умолчанию новый файл КОПИРУЕТСЯ на раздел цели во временное
-# имя, и подменяется именно копия. Исходный файл остаётся лежать, где лежал, при
-# любом исходе. С --consume поведение прежнее: файл переносится и при отказе
-# удаляется — так дешевле по месту, и панель может им пользоваться осознанно.
 CONSUME=0
-_left=$#
-while [ "$_left" -gt 0 ]; do
-	_a="$1"; shift
-	if [ "$_a" = "--consume" ]; then
-		CONSUME=1
-	else
-		set -- "$@" "$_a"
-	fi
-	_left=$((_left - 1))
+left=$#
+while [ "$left" -gt 0 ]; do
+    arg=$1; shift
+    if [ "$arg" = --consume ]; then CONSUME=1; else set -- "$@" "$arg"; fi
+    left=$((left - 1))
 done
-
-NEWBIN="$1"
-FINALBIN="$2"
-ORIGBIN="$2"   # путь, как его передала панель (мог быть симлинком): по нему процесс мог быть запущен
-# 27.10.2026: если путь панели — симлинк (после переименования qwdtt-web → meridian-web прежнее имя ссылка на новое),
-# заменяем НАСТОЯЩИЙ файл, а не ссылку: иначе mv заменил бы ссылку обычным файлом и два имени разошлись бы.
-_rn=0
-while [ -L "$FINALBIN" ] && [ "$_rn" -lt 5 ]; do
-	_rl=$(readlink "$FINALBIN" 2>/dev/null); [ -n "$_rl" ] || break
-	case "$_rl" in /*) FINALBIN="$_rl" ;; *) FINALBIN="${FINALBIN%/*}/$_rl" ;; esac
-	_rn=$((_rn + 1))
+[ "$#" -ge 5 ] && [ "$#" -le 6 ] || { echo 'invalid updater arguments' >&2; exit 1; }
+SOURCE=$1; FINAL=$2; BAKBASE=$3; PIDFILE=$4; LOGFILE=$5; WANT=${6-}
+for path in "$SOURCE" "$FINAL" "$BAKBASE" "$PIDFILE" "$LOGFILE"; do
+    case "$path" in /*) ;; *) echo 'absolute paths required' >&2; exit 1;; esac
 done
-BAKBIN="$3"
-PIDFILE="$4"
-LOGFILE="$5"
-WANTSUM="$6"
+[ "$SOURCE" != "$FINAL" ] && [ "$BAKBASE" != "$FINAL" ] && [ "$BAKBASE" != "$SOURCE" ] || exit 1
 
-[ -n "$NEWBIN" ] && [ -n "$FINALBIN" ] && [ -n "$BAKBIN" ] && [ -n "$PIDFILE" ] && [ -n "$LOGFILE" ] || {
-	echo "использование: $0 [--consume] NEWBIN FINALBIN BAKBIN PIDFILE LOGFILE [SHA256]" >&2
-	exit 1
-}
+# Resolve the legacy qwdtt-web alias without replacing the alias itself.
+links=0
+while [ -L "$FINAL" ] && [ "$links" -lt 5 ]; do
+    dest=$(readlink "$FINAL") || exit 1
+    case "$dest" in /*) FINAL=$dest;; *) FINAL=${FINAL%/*}/$dest;; esac
+    links=$((links+1))
+done
+[ ! -L "$FINAL" ] && [ "$SOURCE" != "$FINAL" ] || exit 1
 
-# STAGED=1 означает «файл под $NEWBIN сделали мы сами», то есть его можно убирать.
-STAGED=0
-
-# fsize объявлена ЗДЕСЬ, а не ниже, потому что первое её использование — потолок
-# собственного лога десятью строками ниже. Оболочка читает файл сверху вниз: до
-# объявления функции ещё нет, вызов даёт «fsize: not found», ошибка печатается —
-# и выполнение ИДЁТ ДАЛЬШЕ. Обновление объявляло успех, а потолок лога не
-# работал ни разу (найдено 08.09.2026 на волне ноль, дефект жил с версии 4.4).
-# Сторож на это — /root/kot2/check-func-order.sh, раздел в test-scripts.sh.
-# fsize — размер файла в байтах или 0, если файла нет.
-#
-# Через группировку, а не просто `wc -c < файл 2>/dev/null`: при отсутствии файла
-# ошибку перенаправления печатает ОБОЛОЧКА, до запуска wc, и `2>/dev/null` на
-# самой команде её не перехватывает. Это тот же дефект, что вылез с
-# /proc/<pid>/cmdline: строка «can't open …» там, где мы уже всё предусмотрели.
-fsize() {
-	_s=$( { wc -c < "$1"; } 2>/dev/null | tr -d ' \t' )
-	[ -n "$_s" ] || _s=0
-	echo "$_s"
-}
-
-UPDLOG="$LOGFILE.updater"
-# Свой лог тоже под потолком: он растёт при каждом обновлении, а места на флеше
-# 46 МБ (правило 21 — лог без потолка это отложенная утечка, просто медленная).
-UPDLOG_MAX=131072
-if [ -f "$UPDLOG" ] && [ "$(fsize "$UPDLOG")" -gt "$UPDLOG_MAX" ] 2>/dev/null; then
-	tail -c "$UPDLOG_MAX" "$UPDLOG" > "$UPDLOG.trim" 2>/dev/null && mv -f "$UPDLOG.trim" "$UPDLOG" 2>/dev/null
-	rm -f "$UPDLOG.trim" 2>/dev/null
+for cmd in awk cat chmod cp df grep head kill ln mktemp mv readlink rm rmdir sed sha256sum sleep wc; do
+    command -v "$cmd" >/dev/null 2>&1 || { echo "missing required command: $cmd" >&2; exit 1; }
+done
+if command -v curl >/dev/null 2>&1; then
+    fetch_health() { curl --noproxy '*' --fail --silent --show-error --connect-timeout 2 --max-time 3 http://127.0.0.1:8090/healthz 2>/dev/null; }
+elif command -v wget >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+    fetch_health() { timeout 3 wget -T 2 -t 1 -q -O - http://127.0.0.1:8090/healthz 2>/dev/null; }
+elif command -v wget >/dev/null 2>&1 && command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx timeout; then
+    fetch_health() { busybox timeout 3 wget -T 2 -t 1 -q -O - http://127.0.0.1:8090/healthz 2>/dev/null; }
+else
+    echo 'missing bounded HTTP client' >&2
+    exit 1
 fi
-PORT_HEX=1F9A   # 8090 — порт панели, в /proc/net/tcp он шестнадцатеричный
-# 20 попыток по 1 секунде: панель на MIPS поднимается не мгновенно. Переменная —
-# ТОЛЬКО для прогонов: без неё каждый тест ждёт свои двадцать секунд, и полный
-# набор перестаёт умещаться в разумное время (18.08.2026 перестал).
-HEALTH_TRIES="${QWDTT_HEALTH_TRIES:-20}"
+HEALTH_TRIES=${QWDTT_HEALTH_TRIES:-20}
+case "$HEALTH_TRIES" in ''|*[!0-9]*) exit 1;; esac
+[ "$HEALTH_TRIES" -ge 1 ] && [ "$HEALTH_TRIES" -le 60 ] || exit 1
+UPDLOG=$LOGFILE.updater
+log() { printf '%s\n' "$1" >> "$UPDLOG"; printf '%s\n' "$1"; }
+sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
+valid_sha() { case "$1" in *[!0-9a-f]*|'') return 1;; esac; [ "${#1}" -eq 64 ]; }
+valid_version() { case "$1" in ''|*[!a-zA-Z0-9._+-]*) return 1;; esac; [ "${#1}" -le 64 ]; }
 
-log() {
-	echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$UPDLOG"
-	echo "$1"
+# Linux starttime ties a PID to its instance even if the numeric PID is reused.
+starttime() {
+    line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    case "$line" in *') '*) line=${line##*) };; *) return 1;; esac
+    set -- $line
+    [ "$#" -ge 20 ] || return 1
+    shift 19
+    case "$1" in ''|*[!0-9]*) return 1;; esac
+    printf '%s\n' "$1"
+}
+process_matches() {
+    pid=$1 expected_start=$2 expected_sha=$3
+    case "$pid" in ''|*[!0-9]*) return 1;; esac
+    [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null || return 1
+    [ "$(starttime "$pid")" = "$expected_start" ] || return 1
+    exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+    if [ "$exe" != "$FINAL" ]; then
+        [ "${REPLACED:-0}" = 1 ] && [ "$exe" = "$FINAL (deleted)" ] || return 1
+        [ "$expected_sha" = "${OLDSHA:-}" ] || [ "$expected_sha" = "${NEWSHA:-}" ] || return 1
+    fi
+    [ "$(sha "/proc/$pid/exe")" = "$expected_sha" ] || return 1
+    [ "$(starttime "$pid")" = "$expected_start" ]
 }
 
-
-# df: ключ -P (POSIX-вывод) есть не в каждой сборке BusyBox, а без него команда
-# не «работает хуже», а падает целиком — и место остаётся непроверенным молча.
-# Поэтому возможность проверяется один раз при старте, с откатом на голый -k.
-DF_OPT="-Pk"
-df $DF_OPT / >/dev/null 2>&1 || DF_OPT="-k"
-
-df_field() { df $DF_OPT "$1" 2>/dev/null | awk -v c="$2" 'NR==2{print $c}'; }
-fs_of()    { df_field "$1" 1; }
-
-# drop_new — убрать новый файл, но ТОЛЬКО если он наш: либо мы его сами скопировали
-# на раздел цели, либо вызывающий явно сказал --consume. Чужой файл не трогаем
-# никогда, даже при отказе: удалять чужое — не работа этого скрипта.
-drop_new() {
-	if [ "$STAGED" = 1 ] || [ "$CONSUME" = 1 ]; then
-		rm -f "$NEWBIN"
-	fi
+# The reported PID must also own a listening TCP socket on the panel port.
+# This prevents another local HTTP service from satisfying the health check.
+owns_panel_port() {
+    for fd in /proc/"$1"/fd/*; do
+        link=$(readlink "$fd" 2>/dev/null) || continue
+        inode=$(printf '%s\n' "$link" | sed -n 's/^socket:\[\([0-9][0-9]*\)\]$/\1/p')
+        [ -n "$inode" ] || continue
+        for table in /proc/net/tcp /proc/net/tcp6; do
+            [ -r "$table" ] || continue
+            if awk -v n="$inode" '$2 ~ /:1F9A$/ && $4 == "0A" && $10 == n { found=1 } END { exit !found }' "$table"; then return 0; fi
+        done
+    done
+    return 1
+}
+health_version() {
+    hp=$1 hs=$2 hh=$3
+    process_matches "$hp" "$hs" "$hh" && owns_panel_port "$hp" || return 1
+    body=$(fetch_health) || return 1
+    found=$(printf '%s\n' "$body" | awk -v p="$hp" '
+        NR == 1 && NF == 4 && $1 == "ok" && $3 ~ /^uptime=/ && $4 == "pid=" p { v=$2 }
+        END { if (NR == 1 && v != "") print v; else exit 1 }') || return 1
+    valid_version "$found" || return 1
+    process_matches "$hp" "$hs" "$hh" && owns_panel_port "$hp" || return 1
+    printf '%s\n' "$found"
+}
+find_service() {
+    want_sha=$1 want_version=$2
+    FOUND_PID=''; FOUND_START=''; FOUND_VERSION=''
+    for proc in /proc/[0-9]*; do
+        candidate=${proc#/proc/}
+        candidate_exe=$(readlink "$proc/exe" 2>/dev/null) || continue
+        case "$candidate_exe" in "$FINAL"|"$FINAL (deleted)") ;; *) continue;; esac
+        if [ "$want_sha" = "${NEWSHA:-}" ]; then
+            [ "$candidate_exe" = "$FINAL" ] || continue
+            [ "$(sha "$FINAL")" = "$want_sha" ] || continue
+            [ "$proc/exe" -ef "$FINAL" ] 2>/dev/null || continue
+        fi
+        candidate_start=$(starttime "$candidate") || continue
+        candidate_version=$(health_version "$candidate" "$candidate_start" "$want_sha") || continue
+        [ -z "$want_version" ] || [ "$candidate_version" = "$want_version" ] || continue
+        FOUND_PID=$candidate FOUND_START=$candidate_start FOUND_VERSION=$candidate_version
+        return 0
+    done
+    return 1
+}
+wait_any_healthy() {
+    expected_hash=$1 expected_version=$2
+    tries=0
+    while [ "$tries" -lt "$HEALTH_TRIES" ]; do
+        find_service "$expected_hash" "$expected_version" && return 0
+        sleep 1
+        tries=$((tries+1))
+    done
+    return 1
+}
+stop_candidates() {
+    # A watchdog may have started the same new executable as a second process.
+    # Stop only exact candidate executables with their current starttimes.
+    for proc in /proc/[0-9]*; do
+        candidate=${proc#/proc/}
+        candidate_exe=$(readlink "$proc/exe" 2>/dev/null) || continue
+        case "$candidate_exe" in "$FINAL"|"$FINAL (deleted)") ;; *) continue;; esac
+        candidate_start=$(starttime "$candidate") || continue
+        if process_matches "$candidate" "$candidate_start" "$NEWSHA"; then
+            stop_exact "$candidate" "$candidate_start" "$NEWSHA" || return 1
+        fi
+    done
+    return 0
+}
+stop_exact() {
+    sp=$1 ss=$2 sh=$3
+    process_matches "$sp" "$ss" "$sh" || return 1
+    kill "$sp" 2>/dev/null || return 1
+    tries=0
+    while [ "$tries" -lt 5 ]; do
+        process_matches "$sp" "$ss" "$sh" || return 0
+        sleep 1
+        tries=$((tries+1))
+    done
+    return 1
 }
 
-# kill_panels — добить процессы панели, НЕ ТРОГАЯ СЕБЯ.
-#
-# Было: `ps w | grep '[q]wdtt-web' | awk '{print $1}'`. На GNU-машине `ps w` без
-# ключей показывает лишь процессы своего терминала, и в прогонах это выглядело
-# безобидно. BusyBox ps показывает ВСЕ процессы всегда — а в командной строке
-# самого апдейтера стоит и его имя (`qwdtt-web-updater.sh`), и путь к панели.
-# То есть на роутере этот цикл убивал сам апдейтер: панель остановлена, новый
-# файл ещё не подменён, поднимать некому. Найдено 18.08.2026 прогоном в среде
-# клиента (test-busybox.sh), на VPS не воспроизводилось вовсе.
-#
-# Теперь без ps: /proc есть всегда, а сравнение идёт с ПОЛНЫМ путём панели, а не
-# с куском имени. Свой PID и всё, что похоже на апдейтер, пропускаются.
-kill_panels() {
-	for d in /proc/[0-9]*; do
-		p="${d#/proc/}"
-		[ "$p" = "$$" ] && continue
-		# Процесс мог завершиться между `for` и этой строкой — и это ЖЕЛАЕМЫЙ
-		# исход, а не сбой. Ошибку перенаправления печатает САМА ОБОЛОЧКА, и
-		# `2>/dev/null` на команде её не ловит: человек видел
-		# «can't open /proc/<pid>/cmdline» после успешного обновления и решал,
-		# что сломалось. Проверка + группировка: проверка снимает обычный
-		# случай, группировка — гонку между проверкой и чтением.
-		[ -r "$d/cmdline" ] || continue
-		cmd=$( { tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null )
-		case "$cmd" in
-			*updater*) continue ;;
-			*"$FINALBIN"*|*"$ORIGBIN"*)
-				kill "$p" 2>/dev/null
-				log "добит процесс панели PID $p"
-				;;
-		esac
-	done
+STAGED=''; PRIVATE_DIR=''; BACKUP=''; OLD_STOPPED=0; REPLACED=0; NEWPID=''; NEWSTART=''; STAGE_FD=0; BACKUP_FD=0
+cleanup_stage() {
+    # A name may have been reused after mv. Unlink only if it still names the
+    # original inode held open by this process; otherwise leave it alone.
+    if [ -n "$STAGED" ] && [ "$STAGED" != "$FINAL" ] && [ "$STAGED" != "$SOURCE" ] &&
+       { { [ "$STAGE_FD" = 1 ] && [ "/proc/$$/fd/9" -ef "$STAGED" ]; } ||
+         { [ "$STAGE_FD" = 2 ] && [ "/proc/$$/fd/6" -ef "$STAGED" ]; }; } 2>/dev/null; then
+        rm -f "$STAGED"
+    fi
+    [ -z "$PRIVATE_DIR" ] || rmdir "$PRIVATE_DIR" 2>/dev/null || :
+    :
 }
-
-# Порт панели слушается? Проверка без внешних зависимостей: /proc/net/tcp есть
-# всегда, а wget/curl на роутере может не быть или быть урезанным.
-#
-# ОБА файла, tcp и tcp6, и это не перестраховка: панель написана на Go, а
-# ListenAndServe(":8090") садится на двойной стек, то есть сокет виден ТОЛЬКО в
-# /proc/net/tcp6. С проверкой одного /proc/net/tcp здоровая панель считалась
-# мёртвой, и апдейтер откатывал удачное обновление (поймано прогоном).
-port_listening() {
-	for f in /proc/net/tcp /proc/net/tcp6; do
-		[ -r "$f" ] || continue
-		if awk -v p=":$PORT_HEX" '$2 ~ p"$" && $4 == "0A" {found=1} END{exit !found}' "$f" 2>/dev/null; then
-			return 0
-		fi
-	done
-	return 1
+backup_valid() {
+    [ "$BACKUP_FD" = 1 ] && [ -n "$BACKUP" ] && [ -f "$BACKUP" ] && [ ! -L "$BACKUP" ] &&
+        [ "/proc/$$/fd/7" -ef "$BACKUP" ] 2>/dev/null && [ "$(sha "$BACKUP")" = "$OLDSHA" ]
 }
-
-# Панель ОТВЕЧАЕТ по HTTP? 401 — это тоже ответ (пароль включён), и он
-# доказывает, что обработчики живы. Отсутствие вывода вовсе — не доказывает.
-http_answers() {
-	if command -v wget >/dev/null 2>&1; then
-		wget -q -O - "http://127.0.0.1:8090/healthz" 2>/dev/null | grep -q . && return 0
-		# У панелей до 5.1 нет /healthz: любой ответ с корня тоже годится.
-		wget -q -O - "http://127.0.0.1:8090/" 2>/dev/null | grep -q . && return 0
-		wget -q -O /dev/null "http://127.0.0.1:8090/" 2>&1 | grep -q '401' && return 0
-	fi
-	return 1
+cleanup_backup() {
+    # This link lives in our private directory. Never chmod it: it is the old
+    # executable inode and may still belong to the running old process.
+    if [ "$BACKUP_FD" = 1 ] && [ -n "$BACKUP" ] && [ ! -L "$BACKUP" ] && [ "/proc/$$/fd/7" -ef "$BACKUP" ] 2>/dev/null; then
+        rm -f "$BACKUP"
+    fi
+    BACKUP=''
 }
-
-# Панель жива: процесс есть, порт слушается. HTTP-ответ — сильный признак, но
-# необязательный: на роутере с включённым паролем busybox-wget умеет вернуть
-# пустой вывод, и тогда решает порт.
-alive() {
-	PID="$1"
-	kill -0 "$PID" 2>/dev/null || return 1
-	port_listening || return 1
-	return 0
+abort_untouched() {
+    log "REFUSED: $1"
+    cleanup_backup
+    cleanup_stage
+    exit 1
 }
-
-# panel_process_alive — есть ли ЖИВОЙ процесс, исполняющий ИМЕННО наш файл.
-# Сравниваем цель /proc/N/exe целиком: путь панели содержит путь клиента как
-# подстроку, и сравнение вхождением однажды уже приняло панель за клиента.
-panel_process_alive() {
-	for _d in /proc/[0-9]*; do
-		_t=$(readlink "$_d/exe" 2>/dev/null)
-		case "$_t" in *" (deleted)") _t="${_t% (deleted)}" ;; esac
-		{ [ "$_t" = "$FINALBIN" ] || [ "$_t" = "$ORIGBIN" ]; } && return 0
-	done
-	return 1
-}
-
-# ЗДОРОВЬЕ СУДИМ ПО СЛУЖБЕ, А НЕ ПО СВОЕМУ PID.
-#
-# 08.09.2026, прогон 6.24 у владельца: в журнале две строки «слушает :8090» с
-# разницей в секунду и «bind: address already in use». Второй запуск — СТОРОЖ
-# init панели: он тикает раз в минуту (qwdtt-web-init-entware.sh:45 WDEVERY=60),
-# и если тик попал в окно подмены, делает stop_quiet; sleep 1; start_quiet
-# (:86-88). Сторож — оболочка init, а не бинарь панели, поэтому kill_panels его
-# не трогает и подмену он переживает.
-#
-# ЧЕМ ЭТО ОПАСНО. Сторож может остановить панель ПОСЛЕ того, как её поднял
-# апдейтер. Тогда наш $NEWPID мёртв, `alive` возвращает ложь — и апдейтер
-# ОТКАТЫВАЕТ ИСПРАВНУЮ НОВУЮ ПАНЕЛЬ, которую в этот момент уже поднял сторож
-# из НОВОГО же бинаря. Окно — секунды подмены против тика раз в минуту: на одном
-# роутере это редкость, на одиннадцати — почти наверняка.
-#
-# Лечим не гашением сторожа, а тем, что перестаём считать «моё дитя живо»
-# признаком здоровья. Признак — СЛУЖБА ОТВЕТИЛА; чей это процесс, неважно.
-# Гасить сторож апдейтером нельзя одним файлом: watchdog_start снаружи не
-# вызывается (у init нет такого глагола), а start) при живой панели уходит на
-# «уже запущен» РАНЬШЕ него (:start early return) — то есть сторож остался бы
-# мёртвым до перезагрузки, и упавшую панель некому было бы поднять.
-sluzhba_otvechaet() {
-	if http_answers; then return 0; fi
-	# Ответа ещё нет — но панель могла только что подняться. Порт, занятый
-	# НАШИМ файлом, тоже признак: это ровно тот случай, когда процесс поднял
-	# сторож, а не мы.
-	port_listening || return 1
-	panel_process_alive || return 1
-	return 0
-}
-
-# start_panel — поднять панель и положить её PID в PANEL_PID.
-#
-# PID отдаётся ПЕРЕМЕННОЙ, а не через stdout: log() печатает и в файл, и на
-# экран, поэтому `PID=$(start_panel)` подхватывал бы строку журнала вместе с
-# числом. Именно на этом прогон поймал ложный «откат удачного обновления».
-ROTATED=0
-start_panel() {
-	# Лог НЕ затираем: причина прошлого падения — единственная улика, и терять
-	# её при каждом рестарте нельзя (авария 17.08.2026: панель упала с дампом
-	# горутин, лог обнулили рестартом раньше, чем сохранили).
-	#
-	# И ровно ОДИН РАЗ за прогон. Первая версия этой правки поворачивала лог на
-	# каждом запуске, то есть при откате втрое: .log.1 сначала получал улику
-	# прошлого запуска, а через двадцать секунд — вывод не поднявшейся новой
-	# панели, и улика терялась ТЕМ ЖЕ СПОСОБОМ, от которого мы её спасаем.
-	# Поймано прогоном (случай «служба не поднялась»).
-	if [ "$ROTATED" = 0 ] && [ -s "$LOGFILE" ]; then
-		mv -f "$LOGFILE" "$LOGFILE.1" 2>/dev/null && log "прошлый лог сохранён как $(basename "$LOGFILE").1"
-		ROTATED=1
-	fi
-	"$FINALBIN" < /dev/null >> "$LOGFILE" 2>&1 &
-	PANEL_PID=$!
-	echo "$PANEL_PID" > "$PIDFILE"
-}
-
-ZHIVOE=0
-na_signal() {
+rollback() {
     trap '' INT TERM HUP
-    if [ "$ZHIVOE" = 0 ]; then
-        log "ПРЕРВАНО (Ctrl+C/TERM/HUP) до бэкапа — боевая панель не тронута"
-        drop_new
-        exit 130
+    if [ "$REPLACED" = 1 ]; then
+        # An independently replaced target or changed old inode must not be
+        # overwritten or cause us to stop a possibly healthy new service.
+        [ "$STAGE_FD" = 2 ] && [ ! -L "$FINAL" ] && [ "/proc/$$/fd/6" -ef "$FINAL" ] 2>/dev/null || { log 'ROLLBACK FAILED: target changed independently'; exit 3; }
+        backup_valid || { log 'ROLLBACK FAILED: backup not verified'; exit 3; }
+        stop_candidates || { log 'ROLLBACK FAILED: new panel could not be stopped'; exit 3; }
+        [ ! -L "$FINAL" ] && [ "/proc/$$/fd/6" -ef "$FINAL" ] 2>/dev/null || { log 'ROLLBACK FAILED: target changed independently'; exit 3; }
+        backup_valid || { log 'ROLLBACK FAILED: backup changed during stop'; exit 3; }
+        mv -f "$BACKUP" "$FINAL" || { log 'ROLLBACK FAILED: could not restore file'; exit 3; }
+        BACKUP=''
+        [ -x "$FINAL" ] || { log 'ROLLBACK FAILED: old panel not executable'; exit 3; }
+        stop_candidates || { log 'ROLLBACK FAILED: restarted candidate could not be stopped'; exit 3; }
     fi
-    log "СИГНАЛ (Ctrl+C/TERM/HUP) посреди обновления — откатываюсь"
-    kill_panels
-    sleep 1
-    if [ ! -f "$BAKBIN" ]; then
-        log "!!! ОТКАТ НЕВОЗМОЖЕН: бэкапа нет. Панель не работает."
-        exit 3
-    fi
-    if mv -f "$BAKBIN" "$FINALBIN" 2>/dev/null; then
-        chmod +x "$FINALBIN"
-        start_panel
-        log "ОТКАТ ВЫПОЛНЕН: прежняя панель поднята заново (PID $PANEL_PID). Новая версия НЕ установлена."
+    [ "$(sha "$FINAL")" = "$OLDSHA" ] || { log 'ROLLBACK FAILED: old digest mismatch'; exit 3; }
+    if find_service "$OLDSHA" "$OLDVER"; then
+        printf '%s\n' "$FOUND_PID" > "$PIDFILE"
+        log 'ROLLBACK VERIFIED: existing old process, socket and HTTP agree'
+        cleanup_backup
+        cleanup_stage
         exit 2
     fi
-    log "!!! ОТКАТ НЕ УДАЛСЯ: бэкап есть ($BAKBIN), перенести не получилось. Панель не работает."
-    exit 3
+    ( trap - INT TERM HUP; exec 6<&- 7<&- 8<&- 9<&-; exec "$FINAL" ) </dev/null >> "$LOGFILE" 2>&1 &
+    backpid=$!
+    printf '%s\n' "$backpid" > "$PIDFILE"
+    if wait_any_healthy "$OLDSHA" "$OLDVER"; then
+        printf '%s\n' "$FOUND_PID" > "$PIDFILE"
+        log 'ROLLBACK VERIFIED: old executable, PID, socket, version and HTTP agree'
+        cleanup_backup
+        cleanup_stage
+        exit 2
+    fi
+    log 'ROLLBACK FAILED: old service not verified'; exit 3
 }
-trap na_signal INT TERM HUP
+interrupted() {
+    if [ "$OLD_STOPPED" = 1 ]; then
+        if [ "$REPLACED" = 0 ] && [ "$(health_version "$OLDPID" "$OLDSTART" "$OLDSHA")" = "$OLDVER" ]; then
+            OLD_STOPPED=0
+            abort_untouched 'interrupted while old panel was still healthy'
+        fi
+        rollback
+    fi
+    abort_untouched 'interrupted before stopping old panel'
+}
+trap interrupted INT TERM HUP
 
-log "=== обновление панели начато (новый файл: $NEWBIN) ==="
+[ -f "$SOURCE" ] && [ ! -L "$SOURCE" ] && [ -f "$FINAL" ] || abort_untouched 'source or current panel missing or symlinked'
+[ "$FINAL" -ef "$FINAL" ] 2>/dev/null || abort_untouched 'inode comparison unavailable'
+exec 8< "$SOURCE" || abort_untouched 'cannot hold candidate inode'
+[ "/proc/$$/fd/8" -ef "$SOURCE" ] 2>/dev/null || abort_untouched 'candidate changed before verification'
+size=$(wc -c < "$SOURCE") || abort_untouched 'candidate size unavailable'
+[ "$size" -ge 1000000 ] || abort_untouched 'candidate too small'
+head -c 4 "$SOURCE" | grep -q ELF || abort_untouched 'candidate is not ELF'
+NEWSHA=$(sha "$SOURCE"); valid_sha "$NEWSHA" || abort_untouched 'candidate digest unavailable'
+valid_sha "$WANT" && [ "$NEWSHA" = "$WANT" ] || abort_untouched 'caller candidate digest missing or mismatched'
+OLDSHA=$(sha "$FINAL"); valid_sha "$OLDSHA" || abort_untouched 'current digest unavailable'
+[ "$NEWSHA" != "$OLDSHA" ] || abort_untouched 'candidate is identical to current panel'
+exec 7< "$FINAL" || abort_untouched 'cannot hold current panel inode'
+BACKUP_FD=1
+[ "/proc/$$/fd/7" -ef "$FINAL" ] 2>/dev/null && [ "$(sha "/proc/$$/fd/7")" = "$OLDSHA" ] || abort_untouched 'current panel changed'
+OLDPID=$(cat "$PIDFILE" 2>/dev/null) || abort_untouched 'panel PID file missing'
+OLDSTART=$(starttime "$OLDPID") || abort_untouched 'stale panel PID'
+OLDVER=$(health_version "$OLDPID" "$OLDSTART" "$OLDSHA") || abort_untouched 'current panel identity or health not verified'
 
-# ---------- 1. Новый файл: непустой, ELF, нужного размера, верной суммы ----------
-if [ ! -f "$NEWBIN" ]; then
-	log "ОТКАЗ: нового файла нет — боевая панель не тронута"
-	exit 1
+# Stage an independent candidate copy. Hold the old inode as a private
+# rollback hardlink, so the input remains independent of the installed file.
+final_dir=$(CDPATH='' cd -P "${FINAL%/*}" 2>/dev/null && pwd -P) || abort_untouched 'target directory unresolved'
+oldsize=$(wc -c < "$FINAL" | awk '{print $1}') || abort_untouched 'current size unavailable'
+size=$(printf '%s\n' "$size" | awk '{print $1}')
+case "$oldsize:$size" in *[!0-9:]*|:*|*:) abort_untouched 'invalid file size';; esac
+free_kb() {
+    dfout=$(df -Pk "$final_dir" 2>/dev/null) || dfout=$(df -k "$final_dir" 2>/dev/null) || return 1
+    printf '%s\n' "$dfout" | awk 'NR==2 && NF==6 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+%$/ {a=$4} END {if(NR!=2 || a=="") exit 1; print a}'
+}
+# A hardlink on overlayfs may first copy up the whole old file. Reserve that
+# space before linking, then measure again before the independent stage copy.
+available=$(free_kb) || abort_untouched 'free space unavailable or unclear'
+needkb=$(((oldsize + 2097152 + 1023) / 1024))
+[ "$available" -ge "$needkb" ] || abort_untouched 'insufficient free space including 2 MiB reserve'
+PRIVATE_DIR=$(mktemp -d "$FINAL.rollback.XXXXXXXX") || abort_untouched 'cannot create private update directory'
+chmod 0700 "$PRIVATE_DIR" || abort_untouched 'cannot protect update directory'
+BACKUP=$PRIVATE_DIR/old
+ln "$FINAL" "$BACKUP" || abort_untouched 'cannot hardlink current panel safely'
+backup_valid && [ "/proc/$$/fd/7" -ef "$FINAL" ] 2>/dev/null || abort_untouched 'rollback inode or digest changed'
+available=$(free_kb) || abort_untouched 'free space unavailable or unclear after backup'
+needkb=$(((size + 2097152 + 1023) / 1024))
+[ "$available" -ge "$needkb" ] || abort_untouched 'insufficient free space including 2 MiB reserve'
+STAGED=$PRIVATE_DIR/panel
+exec 9<> "$STAGED" || abort_untouched 'cannot create candidate stage'
+STAGE_FD=1
+cat <&8 >&9 || abort_untouched 'cannot copy candidate'
+[ "/proc/$$/fd/9" -ef "$STAGED" ] 2>/dev/null || abort_untouched 'staged inode changed'
+[ "$(sha "$STAGED")" = "$NEWSHA" ] || abort_untouched 'staged digest mismatch'
+chmod 0755 "$STAGED" || abort_untouched 'candidate cannot be made executable'
+# Acquire the read-only handle before closing the writable descriptor. At
+# every signal boundary cleanup retains an inode handle to the private stage.
+exec 6< "$STAGED" || abort_untouched 'cannot reopen stage read-only'
+[ "/proc/$$/fd/6" -ef "$STAGED" ] 2>/dev/null || abort_untouched 'staged inode changed'
+STAGE_FD=2
+exec 9>&-
+[ "/proc/$$/fd/6" -ef "$STAGED" ] 2>/dev/null && [ "$(sha "$STAGED")" = "$NEWSHA" ] || abort_untouched 'staged inode or digest changed'
+backup_valid && [ "/proc/$$/fd/7" -ef "$FINAL" ] 2>/dev/null || abort_untouched 'rollback inode or digest changed before stop'
+[ "$(health_version "$OLDPID" "$OLDSTART" "$OLDSHA")" = "$OLDVER" ] || abort_untouched 'old panel changed during preparation'
+OLD_STOPPED=1
+if ! stop_exact "$OLDPID" "$OLDSTART" "$OLDSHA"; then
+    if [ "$(health_version "$OLDPID" "$OLDSTART" "$OLDSHA")" = "$OLDVER" ]; then
+        OLD_STOPPED=0
+        abort_untouched 'old panel could not be stopped safely'
+    fi
+    if process_matches "$OLDPID" "$OLDSTART" "$OLDSHA"; then
+        log 'ROLLBACK FAILED: old process has not stopped and health is unknown'; exit 3
+    fi
+    rollback
 fi
-NEWSIZE=$(fsize "$NEWBIN")
-[ -n "$NEWSIZE" ] || NEWSIZE=0
-if [ "$NEWSIZE" -lt 1000000 ]; then
-	# Именно здесь ловится авария: пустой файл (0 байт) и обрезанный (109 КБ из
-	# 2,4 МБ — ровно столько успело записаться в переполненную память).
-	log "ОТКАЗ: новый файл $NEWSIZE Б, это меньше миллиона — скачивание оборвалось. Боевая панель не тронута."
-	drop_new
-	exit 1
+# If the watchdog restored the old panel while it was being stopped, leave it
+# running and retry later rather than attempting an update over a live service.
+if find_service "$OLDSHA" "$OLDVER"; then
+    printf '%s\n' "$FOUND_PID" > "$PIDFILE"
+    OLD_STOPPED=0
+    abort_untouched 'watchdog restarted the old panel'
 fi
-# ELF проверяется БЕЗ od: в BusyBox на Keenetic у od нет ключа -A, и прежняя
-# строка `od -An -c` падала с «od: invalid option -- 'A'» на КАЖДОМ Кинетике.
-# Отказ при этом выглядел осмысленно («новый файл не ELF»), поэтому дефект жил
-# в боевых скриптах 4.5 и означал, что панель там не обновляется никогда.
-# `head -c` и `grep` есть в любой сборке BusyBox; ровно этим же способом
-# проверяет install.sh.
-if head -c 4 "$NEWBIN" 2>/dev/null | grep -q ELF; then
-	:
+# Signals must not be handled between rename and recording that rename. Shell
+# traps run between commands; otherwise a successful mv could be mistaken for
+# an untouched target and leave the old service stopped without restoring it.
+trap '' INT TERM HUP
+if mv -f "$STAGED" "$FINAL"; then
+    STAGED=''; REPLACED=1
+    trap interrupted INT TERM HUP
 else
-	log "ОТКАЗ: новый файл не начинается с ELF — возможно, скачалась страница ошибки. Боевая панель не тронута."
-	drop_new
-	exit 1
+    trap interrupted INT TERM HUP
+    rollback
 fi
-if [ -n "$WANTSUM" ]; then
-	if command -v sha256sum >/dev/null 2>&1; then
-		GOTSUM=$(sha256sum "$NEWBIN" | awk '{print $1}')
-		if [ "$GOTSUM" != "$WANTSUM" ]; then
-			log "ОТКАЗ: сумма не совпала с опубликованной"
-			log "  ожидали: $WANTSUM"
-			log "  получили: $GOTSUM"
-			drop_new
-			exit 1
-		fi
-		log "сумма совпала с опубликованной ($(echo "$GOTSUM" | cut -c1-16))"
-	else
-		# Не отказ: на части прошивок sha256sum нет вовсе, и запрет означал бы
-		# «обновиться нельзя никогда». Но в лог это идёт заметной строкой.
-		log "ВНИМАНИЕ: sha256sum на этом роутере нет — сумма НЕ проверена, только размер и ELF"
-	fi
-else
-	log "ВНИМАНИЕ: сумма не передана — проверены только размер и ELF"
+[ -x "$FINAL" ] || rollback
+[ "$(sha "$FINAL")" = "$NEWSHA" ] || rollback
+( exec 6<&- 7<&- 8<&- 9<&-; exec "$FINAL" ) </dev/null >> "$LOGFILE" 2>&1 &
+NEWPID=$!
+printf '%s\n' "$NEWPID" > "$PIDFILE"
+if wait_any_healthy "$NEWSHA" ''; then
+    [ "$(sha "$FINAL")" = "$NEWSHA" ] || rollback
+    [ "/proc/$FOUND_PID/exe" -ef "$FINAL" ] 2>/dev/null || rollback
+    [ "$(health_version "$FOUND_PID" "$FOUND_START" "$NEWSHA")" = "$FOUND_VERSION" ] || rollback
+    printf '%s\n' "$FOUND_PID" > "$PIDFILE" || rollback
+    # The new service is confirmed and the PID is recorded. From here onward
+    # an ordinary signal must not trigger rollback after deleting its backup.
+    trap '' INT TERM HUP
+    log "UPDATED: SHA, PID, socket and HTTP verified; reported version $FOUND_VERSION (no separate expected-version argument)"
+    cleanup_backup
+    cleanup_stage
+    exit 0
 fi
-log "новый файл принят: $NEWSIZE Б, ELF"
-
-# ---------- 2а. Ровно ОДИН бэкап на компонент ----------
-#
-# Снимаем лишние копии ДО подсчёта места: они и есть то место. Отказать, не убрав
-# своё же старьё, значит потребовать от человека делать нашу работу руками.
-#
-# Иначе каждое обновление оставляет ещё одну копию по 2,4 МБ, и на флеше 46 МБ это
-# кончается тем, чем кончилось 17.08: свободно 9,6 МБ, из них 8 МБ — наши же копии.
-# Снимаем ТОЛЬКО производные от имени цели и ТОЛЬКО в двух известных каталогах;
-# сам боевой файл и файл с боевым именем не трогаем никогда.
-FINALNAME=$(basename "$FINALBIN")
-FINALDIR=$(dirname "$FINALBIN")
-BAKDIR=$(dirname "$BAKBIN")
-[ -d "$BAKDIR" ] || mkdir -p "$BAKDIR" 2>/dev/null
-for old in "$FINALDIR/$FINALNAME".bak "$FINALDIR/$FINALNAME".bak.* \
-           "$FINALDIR/$FINALNAME".prev.* "$FINALDIR/$FINALNAME".old \
-           "$BAKDIR/$FINALNAME".bak.* "$BAKDIR/$FINALNAME".prev.* \
-           "$BAKDIR/$FINALNAME".old "$BAKDIR/$FINALNAME".[0-9]*; do
-	[ -e "$old" ] || continue
-	[ "$old" = "$FINALBIN" ] && continue
-	[ "$old" = "$BAKBIN" ] && continue
-	[ "$(basename "$old")" = "$FINALNAME" ] && continue
-	sz=$(fsize "$old")
-	rm -f "$old" 2>/dev/null && log "снят лишний бэкап: $old (${sz:-0} Б) — держим один на компонент"
-done
-
-# ---------- 2б. Свободного места хватит на НОВЫЙ ФАЙЛ ПЛЮС БЭКАП? ----------
-#
-# СТОИТ ДО переноса файла на раздел цели, и это не косметика: с обратным порядком
-# нехватка места вылезала общим «не удалось перенести файл (место?)», а человеку
-# нужно знать, СКОЛЬКО не хватает и что делать. Поймано тестом 17.08.2026.
-#
-# Проверка до первой записи, а не после неудачи. 17.08.2026 мы уже видели, чем
-# кончается запись при нехватке: файл нулевой длины поверх работающей панели.
-# Считаем то, что реально предстоит записать на раздел цели:
-#   - бэкап боевого файла (его размер), всегда;
-#   - сам новый файл — только если он ещё не на этом разделе (если уже здесь, его
-#     байты уже заняты и второй раз их считать нельзя).
-# Плюс запас 256 КБ на служебное: без запаса «ровно впритык» — это то же самое,
-# что без места.
-NEED_KB=0
-if [ -f "$FINALBIN" ]; then
-	NEED_KB=$(( ($(fsize "$FINALBIN") + 1023) / 1024 ))
-fi
-FS_BAK=$(fs_of "$BAKDIR")
-FS_NEWNOW=$(fs_of "$NEWBIN")
-# Байты нового файла считаем, если ему предстоит лечь на раздел цели ЕЩЁ РАЗ:
-# он либо на другом разделе, либо мы будем копировать его рядом с целью, потому
-# что забирать чужой файл переименованием нам нельзя (см. --consume).
-if [ "$FS_NEWNOW" != "$(fs_of "$(dirname "$FINALBIN")")" ] || [ "$CONSUME" = 0 ]; then
-	NEED_KB=$((NEED_KB + (NEWSIZE + 1023) / 1024))
-fi
-NEED_KB=$((NEED_KB + 1024))  # запас 1 МБ (правило владельца 25.09.2026)
-AVAIL_KB=$(df_field "$BAKDIR" 4)
-# Пустой ответ df — это НЕ «места хватает». Молча пропущенная проверка выглядит
-# в логе как успешное обновление, а кончается нулевым файлом поверх панели.
-[ -n "$AVAIL_KB" ] || log "ВНИМАНИЕ: df на этом роутере не отвечает (ключи: $DF_OPT) — свободное место НЕ проверено"
-if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt "$NEED_KB" ] 2>/dev/null; then
-	log "ОТКАЗ: не хватает места. Нужно $NEED_KB КБ (новый файл плюс бэкап и запас), свободно $AVAIL_KB КБ — не хватает $((NEED_KB - AVAIL_KB)) КБ."
-	log "  освободить: qwdtt-ctl cleanup   (снимет лишние бэкапы, обрывки и прогоны)"
-	log "  боевая панель НЕ тронута, обновление не начиналось"
-	drop_new
-	exit 1
-fi
-[ -n "$AVAIL_KB" ] && log "места хватает: нужно $NEED_KB КБ, свободно $AVAIL_KB КБ"
-
-# ---------- 2в. Новый файл обязан лежать на том же разделе, что цель ----------
-#
-# Иначе подмена перестаёт быть атомарной (mv между ФС — это копирование), а
-# скачивание идёт в /tmp, то есть в оперативную память: именно из-за этого и
-# получился нулевой файл. Если раздел другой — переносим сами, с проверкой.
-FS_NEW=$(fs_of "$NEWBIN")
-FS_FIN=$(fs_of "$FINALBIN")
-OTHER_FS=0
-if [ -n "$FS_NEW" ] && [ -n "$FS_FIN" ] && [ "$FS_NEW" != "$FS_FIN" ]; then
-	OTHER_FS=1
-fi
-# Копию делаем ВСЕГДА, кроме случая «--consume и файл уже на нужном разделе»:
-# без --consume файл чужой, и забирать его переименованием нельзя.
-if [ "$OTHER_FS" = 1 ] || [ "$CONSUME" = 0 ]; then
-	if [ "$OTHER_FS" = 1 ]; then
-		log "новый файл на другом разделе ($FS_NEW против $FS_FIN) — копирую рядом с целью"
-	else
-		log "копирую новый файл рядом с целью (исходный не мой — оставляю на месте)"
-	fi
-	SAMEFS="$FINALBIN.incoming"
-	rm -f "$SAMEFS"
-	if ! cat "$NEWBIN" > "$SAMEFS" 2>/dev/null; then
-		log "ОТКАЗ: не удалось положить файл на раздел цели (место?) — боевая панель не тронута"
-		rm -f "$SAMEFS"
-		drop_new
-		exit 1
-	fi
-	MOVEDSIZE=$(fsize "$SAMEFS")
-	if [ "$MOVEDSIZE" != "$NEWSIZE" ]; then
-		log "ОТКАЗ: копия неполная ($MOVEDSIZE из $NEWSIZE Б) — боевая панель не тронута"
-		rm -f "$SAMEFS"
-		drop_new
-		exit 1
-	fi
-	# Исходник убираем ТОЛЬКО если он наш по договорённости (--consume).
-	drop_new
-	NEWBIN="$SAMEFS"
-	STAGED=1
-	log "копия на разделе цели готова: $MOVEDSIZE Б"
-fi
-
-# ---------- 3. Настоящий бэкап: КОПИЯ, проверенная по размеру ----------
-if [ ! -f "$FINALBIN" ]; then
-	log "боевого файла нет вовсе — ставлю новый как первый (откатываться не на что)"
-else
-	OLDSIZE=$(fsize "$FINALBIN")
-	[ -n "$OLDSIZE" ] || OLDSIZE=0
-	rm -f "$BAKBIN"
-	# cp, а не mv: боевой файл обязан оставаться на месте до самой подмены.
-	#
-	# Сигнал на время cp ПРОГЛАТЫВАЕТСЯ, а не просто отложен до конца команды
-	# (правило владельца 25.09.2026: ловушка на весь опасный участок) — иначе
-	# между «cp вернул 0» и следующей строкой (ZHIVOE=1) есть щель: файл на
-	# диске уже есть, а na_signal ещё думает, что бэкапа нет, и не снимает его.
-	# Найдено этим же стендом (ровно та же дыра, что раньше — с пробной
-	# жёсткой ссылкой в установщике DNS). Проглоченный сигнал не теряется
-	# зря — окно меньше секунды, следующее нажатие Ctrl+C сработает как обычно.
-	trap '' INT TERM HUP
-	if cp "$FINALBIN" "$BAKBIN" 2>/dev/null; then
-		ZHIVOE=1
-		trap na_signal INT TERM HUP
-	else
-		rm -f "$BAKBIN"
-		trap na_signal INT TERM HUP
-		log "ОТКАЗ: бэкап не сделан (место кончилось посреди записи?) — обновление НЕ начинаю, панель работает как была"
-		drop_new
-		exit 1
-	fi
-	BAKSIZE=$(fsize "$BAKBIN")
-	[ -n "$BAKSIZE" ] || BAKSIZE=0
-	if [ "$BAKSIZE" = 0 ] || [ "$BAKSIZE" != "$OLDSIZE" ]; then
-		log "ОТКАЗ: бэкап негодный ($BAKSIZE Б против $OLDSIZE Б) — обновление НЕ начинаю"
-		drop_new; rm -f "$BAKBIN"
-		exit 1
-	fi
-	chmod +x "$BAKBIN" 2>/dev/null
-	log "бэкап проверен: $BAKBIN, $BAKSIZE Б"
-fi
-
-# ---------- 4. Останов и АТОМАРНАЯ подмена ----------
-OLDPID=$(cat "$PIDFILE" 2>/dev/null)
-if [ -n "$OLDPID" ]; then
-	kill "$OLDPID" 2>/dev/null
-	log "остановлен старый процесс PID $OLDPID"
-fi
-# Добиваем всё, что осталось: два процесса панели на 248 МБ памяти — это уже
-# половина следующей аварии.
-kill_panels
-sleep 2
-
-# mv на том же разделе меняет запись в каталоге, не трогая занятый inode: cp
-# поверх работающего файла молча падает с ETXTBSY.
-if ! mv -f "$NEWBIN" "$FINALBIN"; then
-	log "СБОЙ: подмена не удалась, возвращаю бэкап"
-	# Откат — переносом, не копией (правило владельца 25.09.2026): mv на одном
-	# разделе места не требует, а копия потребовала бы ещё целый бинарь ровно
-	# тогда, когда подмена уже не задалась.
-	if [ -f "$BAKBIN" ] && mv -f "$BAKBIN" "$FINALBIN"; then
-		chmod +x "$FINALBIN"
-	elif [ -f "$BAKBIN" ]; then
-		log "!!! бэкап есть ($BAKBIN), перенести не получилось — панель может не подняться"
-	fi
-	trap - INT TERM HUP
-	start_panel
-	log "поднята прежняя панель, PID $PANEL_PID"
-	exit 2
-fi
-chmod +x "$FINALBIN"
-log "бинарь подменён"
-
-# ---------- 5. Подъём и проверка ЗДОРОВЬЯ ----------
-start_panel
-NEWPID=$PANEL_PID
-log "запущен новый процесс PID $NEWPID"
-
-I=0
-OK=0
-while [ "$I" -lt "$HEALTH_TRIES" ]; do
-	sleep 1
-	I=$((I + 1))
-	if sluzhba_otvechaet; then
-		if ! kill -0 "$NEWPID" 2>/dev/null; then
-			log "панель отвечает, но это НЕ наш процесс (наш $NEWPID уже мёртв) —"
-			log "  скорее всего в окно подмены вмешался сторож init; для обновления это удача, а не беда"
-		fi
-		if http_answers; then
-			log "ОК: панель отвечает по HTTP (за $I с)"
-		else
-			log "ОК: процесс жив и порт 8090 слушается (за $I с); HTTP-ответ не получен, но это может быть пароль"
-		fi
-		OK=1
-		break
-	fi
-done
-
-if [ "$OK" = 1 ]; then
-	# 01.10.2026, владелец: «прежнее ядро сохранять не нужно, в крайнем случае возьмется
-	# все из золотой копии; после обновления стало на 5 МБ меньше места». Копия нужна
-	# ровно на время обновления — для автоотката выше. Новая версия ПОДТВЕРДИЛА работу
-	# (ответила, шаг выше) — копию снимаем: место возвращается к прежнему.
-	trap - INT TERM HUP
-	if [ -f "$BAKBIN" ]; then
-		BAKSZ=$(fsize "$BAKBIN")
-		if rm -f "$BAKBIN" 2>/dev/null; then
-			log "копия прежней снята ($BAKBIN, ${BAKSZ:-0} Б) — место возвращено"
-		else
-			log "ВНИМАНИЕ: копию прежней снять не удалось: $BAKBIN"
-		fi
-	fi
-	log "=== обновление завершено успешно ==="
-	exit 0
-fi
-
-# ---------- 6. Автооткат ----------
-trap - INT TERM HUP
-log "СБОЙ: новая панель не поднялась за $HEALTH_TRIES с (процесс и/или порт 8090 недоступны) — откатываюсь"
-kill "$NEWPID" 2>/dev/null
-kill_panels
-sleep 2
-
-if [ ! -f "$BAKBIN" ]; then
-	log "!!! ОТКАТ НЕВОЗМОЖЕН: бэкапа нет. Панель не работает."
-	log "!!! Руками: wget -O /opt/bin/qwdtt-web.new http://<адрес>/bin/qwdtt-web-<арх> && [ -s ... ] && mv -f /opt/bin/qwdtt-web.new /opt/bin/qwdtt-web && chmod +x /opt/bin/qwdtt-web"
-	exit 3
-fi
-# Лог неудачной попытки — вторая улика, и она НЕ должна смешаться с первой.
-if [ -s "$LOGFILE" ]; then
-	cp "$LOGFILE" "$LOGFILE.failed" 2>/dev/null && log "вывод не поднявшейся версии сохранён как $(basename "$LOGFILE").failed"
-fi
-rm -f "$FINALBIN.failed"
-mv -f "$FINALBIN" "$FINALBIN.failed" 2>/dev/null
-# Откат переносом, не копией (правило 25.09.2026) — на одном разделе места не
-# требует, а $FINALBIN уже свободен (не поднявшуюся версию только что убрали
-# в .failed).
-if ! mv -f "$BAKBIN" "$FINALBIN"; then
-	log "!!! ОТКАТ НЕ УДАЛСЯ: бэкап есть ($BAKBIN), но перенести его не получилось. Панель не работает."
-	exit 3
-fi
-chmod +x "$FINALBIN"
-start_panel
-BACKPID=$PANEL_PID
-I=0
-while [ "$I" -lt "$HEALTH_TRIES" ]; do
-	sleep 1
-	I=$((I + 1))
-	if alive "$BACKPID"; then
-		log "ОТКАТ ВЫПОЛНЕН: вернулась прежняя панель (PID $BACKPID, за $I с)."
-		log "Новая версия НЕ установлена. Неудачный файл оставлен как $FINALBIN.failed — не удаляй его, он нужен для разбора."
-		exit 2
-	fi
-done
-log "!!! ОТКАТ ВЫПОЛНЕН ФАЙЛОМ, НО ПАНЕЛЬ НЕ ПОДНЯЛАСЬ. Нужны руки: проверь $LOGFILE и $UPDLOG."
-exit 3
+rollback
