@@ -1,4 +1,113 @@
 #!/bin/sh
+# LAB gate: only a previously reviewed, installed panel may run the one-slot
+# transaction. Unknown layouts and a clean device are refused without writes.
+# No credentials, grant, route or service are read or changed by this gate.
+teams_one_slot_gate() (
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/bin:/opt/sbin
+    export PATH
+    LC_ALL=C
+    export LC_ALL
+
+    teams_gate_fail() { echo 'UNAVAILABLE' >&2; exit 1; }
+    teams_gate_owned() {
+        [ -e "$1" ] || [ -L "$1" ] || return 1
+        _teams_gate_ls=$(ls -ldn "$1" 2>/dev/null) || return 1
+        printf '%s\n' "$_teams_gate_ls" | awk -v k="$2" '
+            length($1)==10 && substr($1,1,1)==k && $3==0 &&
+            (k=="l" || (substr($1,6,1)!="w" && substr($1,9,1)!="w" && $1 !~ /[sStT]/)) {ok=1}
+            END {exit !ok}'
+    }
+    teams_gate_dir() { [ -d "$1" ] && [ ! -L "$1" ] && teams_gate_owned "$1" d; }
+    [ "$(id -u 2>/dev/null)" = 0 ] || teams_gate_fail
+    if [ -f /etc/openwrt_release ] && { [ -x /sbin/procd ] || [ -x /usr/sbin/procd ]; }; then
+        # A simultaneous Entware installation is ambiguous.
+        for _teams_gate_foreign in /opt/bin/qwdtt /opt/bin/meridian /opt/bin/qwdtt-web /opt/bin/meridian-web /opt/etc/init.d/S99qwdtt; do
+            { [ ! -e "$_teams_gate_foreign" ] && [ ! -L "$_teams_gate_foreign" ]; } || teams_gate_fail
+        done
+        _teams_gate_platform=openwrt
+        _teams_gate_bin=/usr/sbin
+        teams_gate_dir /usr && teams_gate_dir /usr/sbin || teams_gate_fail
+    elif [ -d /opt/etc/init.d ] && [ -d /opt/bin ]; then
+        _teams_gate_platform=entware
+        _teams_gate_bin=/opt/bin
+        teams_gate_dir /opt && teams_gate_dir /opt/bin || teams_gate_fail
+    else
+        teams_gate_fail
+    fi
+
+    command -v sha256sum >/dev/null 2>&1 || teams_gate_fail
+    command -v readlink >/dev/null 2>&1 || teams_gate_fail
+    _teams_gate_env=$(command -v env 2>/dev/null) || teams_gate_fail
+    _teams_gate_seen=
+    for _teams_gate_name in meridian-web qwdtt-web; do
+        _teams_gate_path="$_teams_gate_bin/$_teams_gate_name"
+        if [ -L "$_teams_gate_path" ]; then
+            teams_gate_owned "$_teams_gate_path" l || teams_gate_fail
+            _teams_gate_target=$(readlink "$_teams_gate_path" 2>/dev/null) || teams_gate_fail
+            case "$_teams_gate_name:$_teams_gate_target" in
+                meridian-web:qwdtt-web|meridian-web:"$_teams_gate_bin/qwdtt-web"|qwdtt-web:meridian-web|qwdtt-web:"$_teams_gate_bin/meridian-web") ;;
+                *) teams_gate_fail ;;
+            esac
+            continue
+        fi
+        [ -e "$_teams_gate_path" ] || continue
+        [ -f "$_teams_gate_path" ] && [ -x "$_teams_gate_path" ] && teams_gate_owned "$_teams_gate_path" - || teams_gate_fail
+        exec 9<"$_teams_gate_path" || teams_gate_fail
+        [ -r /proc/self/fd/9 ] || teams_gate_fail
+        _teams_gate_digest=$(sha256sum /proc/self/fd/9 2>/dev/null | awk '{print $1}') || teams_gate_fail
+        case "$_teams_gate_digest" in ''|*[!0-9a-f]*) teams_gate_fail ;; esac
+        [ "${#_teams_gate_digest}" -eq 64 ] || teams_gate_fail
+        case "$_teams_gate_platform:$_teams_gate_digest" in
+            entware:c610da0b02a26a390f3ad07f92fa3863bd38df515e48ae58aa8922ef7a451dde) : ;;
+            entware:1bdd31499dd42745b83f9ecee7cf0f973b5f62bfa16e43d9ac66565866e1e5ab) : ;;
+            entware:7ea9a1d7b7c9542e225da18c0d82e967d48b382a8f2b1706965ade7699985b5e) : ;;
+            entware:0a5be4ba022ea4d3130861beaa45d0c1e97785adc5818479e689118ac4ce03be) : ;;
+            entware:8d4c89770e21c66b87a8f9e61e029e7a8ae8e4ee25322f4074bdd2a16e3eb101) : ;;
+            entware:b21216d4e18e790a2daa1e5e4a69171236bdf6ee72bdf5c227f89e95172bcd57) : ;;
+            entware:ca3ad4db3dda6527f251dce59fcbe2764c8fef6512dc1dc81e25f2ccfb1f3ad1) : ;;
+            entware:723699361e72037c7148316541054406760fdc2588ef40dc93ce906cb4e4575c) : ;;
+            entware:f2f41c9e63f37b599bf74a93a5d06c54ca255ecadb7d2a7131c90afeb5e104bd) : ;;
+            entware:c2fd95f5ce23777de65734e817dfa40dc57ae6f95254ad667955cd6f53b75bca) : ;;
+            entware:8bb9f3b588a6661840b6c69650c2755a63796b1491e2ba910b5b64d875b1cc34) : ;;
+            entware:2900dc7fc30cf524c6a0741c87af1ba46639a78cf623cc2a4cdabb65821ab2a0) : ;;
+            entware:c3aa71b2207a6e84cb74367cff22d0379a9f5311873f1c103c8eeea95f6e7815) : ;;
+            entware:600e7505eea45a864044b9c546d43cea7c58b49c352208e953d019f8ec956fe7) : ;;
+            openwrt:24cc4771d5079122c29f1175e269ad575f671e2ff5948ecc84287027351b62b1) : ;;
+            openwrt:5cd1a4aad1895df7216030b5fe07ea3f092cfc77fcb6e363b4b9e5f32251a87e) : ;;
+            openwrt:023ffbb895d435416c5d9c1bd74241e0bc0cc023e5d7dd3d6d9f30750997d8c7) : ;;
+            openwrt:dd28ad832b0742d8612458d6b0d6a3d64ee13543d7d7cf3bac3aae0eb3550e1f) : ;;
+            openwrt:96773fd2c7eb6f8520a57e5b0491afda7327b881ab3b584dbfdc14e963ff9316) : ;;
+            openwrt:905f546e46baaee6c2f69e50633e076be79e44ff2414bc0baa88a174f7fbb3f4) : ;;
+            openwrt:ba9113e6993335283c5f30bb12cbbdc40598654cbeed8040bdf3d0f405fd7c9b) : ;;
+            *) teams_gate_fail ;;
+        esac
+        [ -z "$_teams_gate_seen" ] || [ "$_teams_gate_seen" = "$_teams_gate_digest" ] || teams_gate_fail
+        _teams_gate_seen=$_teams_gate_digest
+    done
+    [ -n "$_teams_gate_seen" ] || teams_gate_fail
+    # This is a conservative pre-start check, not a hard cap on later peaks.
+    _teams_gate_avail=$(awk '$1=="MemAvailable:" && $3=="kB" {if (seen++) exit 1; v=$2} END {if (seen==1) print v}' /proc/meminfo 2>/dev/null) || teams_gate_fail
+    case "$_teams_gate_avail" in ''|*[!0-9]*) teams_gate_fail ;; esac
+    [ "$_teams_gate_avail" -ge 49152 ] 2>/dev/null || teams_gate_fail
+    # The validated inode is held on fd 9. Use the same inode, with a clean
+    # environment, and return the actual panel transaction's exit status.
+    exec "$_teams_gate_env" -i PATH="$PATH" /proc/self/fd/9 --direct-kit-teams-install
+    teams_gate_fail
+)
+
+# Keep the traditional no-argument installer path. An explicit provider-only
+# request is handled before the generic installer can mutate anything.
+if [ -z "${QWDTT_INSTALL_SOURCE_ONLY:-}" ]; then
+    for _teams_gate_arg do
+        case "$_teams_gate_arg" in
+            --teams-only)
+                [ "$#" -eq 1 ] || { echo 'UNAVAILABLE' >&2; exit 1; }
+                teams_one_slot_gate
+                exit "$?" ;;
+            --teams-only*) echo 'UNAVAILABLE' >&2; exit 1 ;;
+        esac
+    done
+fi
 # ============================================================
 #  qwdtt installer  —  Keenetic (Entware) + OpenWRT
 #  Автоопределение архитектуры, установка, init.d автозапуск.
@@ -325,7 +434,7 @@ fi
 [ -z "${QWDTT_DNS_CONF:-}" ] || [ ! -e "$QWDTT_DNS_CONF" ] || HERO_SEED_FRESH=0
 # Маркер начатой чистой установки переживает разрыв сессии до заполнения списка.
 if [ -e "$CONF_DIR/.hero-seed-pending" ]; then HERO_SEED_FRESH=0; HERO_SEED_INTERRUPTED=1
-elif [ "$HERO_SEED_FRESH" = 1 ]; then
+elif [ "$HERO_SEED_FRESH" = 1 ] && [ -z "${QWDTT_INSTALL_SOURCE_ONLY:-}" ]; then
  mkdir -p "$CONF_DIR" && : > "$CONF_DIR/.hero-seed-pending" || HERO_SEED_FRESH=0
 fi
 CONF_FILE="$CONF_DIR/qwdtt.conf"
@@ -3929,13 +4038,8 @@ install_web() {
 		return
 	fi
 
-	# по умолчанию БЕЗ пароля (защита — только LAN). Включить пароль:
-	#   echo "логин:пароль" > /opt/etc/qwdtt/web.auth
-	# Путь к файлу пароля — ИЗ ПЕРЕМЕННОЙ, а не зашитый /opt: на нативном
-	# OpenWrt он живёт в /etc/qwdtt (там же, где конфиг клиента), и зашитая
-	# парковая строка здесь не удаляла ничего — то есть пароль от прошлой
-	# установки мог остаться незамеченным.
-	rm -f "$CONF_DIR/web.auth"
+	# Существующий пароль панели сохраняется при повторной установке.
+	# На новом устройстве файл не создаётся и действует прежний умолчательный режим.
 
 	# init-скрипты панели скачиваются из раздачи, а не пишутся здесь heredoc-ом.
 	# Причина: пока они жили только внутри install.sh, у уже установленных
@@ -4285,3 +4389,15 @@ say "Логи: $LOG_FILE"
 panel_itog
 zhurnal_na_flesh
 etap "Журнал установки (пришлите его, если что-то не заработало): $QWDTT_INSTALL_LOG"
+
+# The standard installation is now complete. Leave its files in place even if
+# the independent one-slot operation fails or is interrupted.
+INSTALL_ZAVERSHEN=1
+CREATED_LIST=""
+OWRT_UNDO=""
+trap - INT TERM HUP
+if teams_one_slot_gate; then
+    say "VK Teams: операция комплекта завершена; подключение требуется подтвердить отдельно"
+else
+    say "VK Teams пока не подтверждён; стандартная установка сохранена"
+fi
