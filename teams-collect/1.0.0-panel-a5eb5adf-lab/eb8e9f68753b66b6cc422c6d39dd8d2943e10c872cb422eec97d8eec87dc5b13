@@ -1,0 +1,109 @@
+#!/bin/sh /etc/rc.common
+# LAB ONLY. The marker is deliberately not created by this installation.
+START=95
+STOP=10
+USE_PROCD=1
+EXTRA_COMMANDS="worker hold"
+EXTRA_HELP="  hold  stop only the managed Teams collector"
+BIN=/usr/sbin/vk-teams-collect
+CONF=/etc/meridian/vk-teams-provider.json
+CORE_CONF=/etc/qwdtt/qwdtt.conf
+READY=/etc/meridian/.teams-managed-ready
+STOPDIR=/etc/meridian/.teams-stop
+SERVICE=/etc/init.d/meridian-vk-teams
+
+secure_dir() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    meta=$(ls -ldn "$1" 2>/dev/null | awk '{print $1, $3, $4}') || return 1
+    case "$meta" in 'drwxr-xr-x 0 0'|'drwx------ 0 0') return 0 ;; *) return 1 ;; esac
+}
+secure_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    meta=$(ls -ldn "$1" 2>/dev/null | awk '{print $1, $3, $4}') || return 1
+    case "$2:$meta" in 'private:-rw------- 0 0'|'exec:-rwxr-xr-x 0 0'|'exec:-rwx------ 0 0') return 0 ;; *) return 1 ;; esac
+}
+sha_of() {
+    result=$(sha256sum "$1" 2>/dev/null) || return 1
+    set -- $result
+    [ "$#" = 2 ] || return 1
+    case "$1" in *[!0123456789abcdef]*|'') return 1 ;; esac
+    [ "${#1}" = 64 ] || return 1
+    printf '%s' "$1"
+}
+valid_sha() {
+    case "$1" in *[!0123456789abcdef]*|'') return 1 ;; esac
+    [ "${#1}" = 64 ]
+}
+approved_binary() {
+    case "$1" in
+        4bf510e663e45fc9c97cd92a25987b739ee852944e414695e78f9e7dd5019ed6|b15bb054f99af0ac3c65e130c8b422a7a608d341eef96a7d714fba9e1e128657|76d68e9224e26c78a9d788b274ebb2ac96fd900823e8e719184dc41f96abbd5d|c826fef06115134e786c4dd8f905bf2e32b94c23ea4e6fe15d8dae27b8fe17d5|97f384f5e429f06720505e691662d3db8c7c3a9e4d96502496f10705334dc0af|3ec07fbdba3869e211e0acece63765e4f4553cc90e7bb9b4b504ea5b63efcb61|eaf4d0257f2bbed36d3a14ca9d9a33929344cd136156476238eff1302451ae53) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+# Accept only a strict subset of the client's settings grammar. Unknown,
+# duplicate, DION, direct and TCP settings never start a Teams collector.
+core_intent_vk() {
+    awk '
+    BEGIN { r="vk"; t="auto"; nr=0; nt=0; bad=0 }
+    /^[ \t]*#/ || /^[ \t]*$/ { next }
+    /^[ \t]*(export[ \t]+)?(RELAY_PRIMARY|TRANSPORT)[ \t]*=/ {
+        line=$0; sub(/^[ \t]*/,"",line)
+        if (line ~ /^export[ \t]/) { bad=1; next }
+        pos=index(line,"="); key=substr(line,1,pos-1); value=substr(line,pos+1)
+        gsub(/[ \t]/,"",key); sub(/^[ \t]*/,"",value); sub(/[ \t]*$/,"",value)
+        if (value ~ /^"[a-z]*"$/) value=substr(value,2,length(value)-2)
+        else if (value !~ /^[a-z]*$/) {bad=1; next}
+        if (key=="RELAY_PRIMARY") {nr++; r=value} else {nt++; t=value}
+        next
+    }
+    /(^|[^A-Za-z0-9_])(RELAY_PRIMARY|TRANSPORT)[ \t]*=/ { bad=1 }
+    END {if (bad || nr>1 || nt>1 || (r!="" && r!="vk") || (t!="" && t!="auto" && t!="relay")) exit 1}
+    ' "$CORE_CONF" >/dev/null 2>&1
+}
+stop_present() { [ -e "$STOPDIR" ] || [ -L "$STOPDIR" ]; }
+# A future trusted panel must create this 5-line marker after exclusive
+# ownership, current context and the exact binary/script are proved.
+managed_identity() {
+    for d in /etc /etc/meridian /etc/qwdtt /usr /usr/sbin /etc/init.d; do secure_dir "$d" || return 1; done
+    secure_file "$READY" private && secure_file "$BIN" exec && secure_file "$SERVICE" exec || return 1
+    lines=$(wc -l < "$READY") || return 1
+    [ "$lines" -eq 5 ] 2>/dev/null || return 1
+    [ "$(sed -n '1p' "$READY")" = 'meridian-openwrt-teams-v1' ] || return 1
+    want_bin=$(sed -n '2p' "$READY"); want_init=$(sed -n '3p' "$READY")
+    valid_sha "$want_bin" && valid_sha "$want_init" && approved_binary "$want_bin" || return 1
+    got_bin=$(sha_of "$BIN") && got_init=$(sha_of "$SERVICE") || return 1
+    [ "$got_bin" = "$want_bin" ] && [ "$got_init" = "$want_init" ]
+}
+managed_ready() {
+    managed_identity || return 1
+    secure_file "$CONF" private && secure_file "$CORE_CONF" private || return 1
+    want_cfg=$(sed -n '4p' "$READY"); want_core=$(sed -n '5p' "$READY")
+    valid_sha "$want_cfg" && valid_sha "$want_core" || return 1
+    got_cfg=$(sha_of "$CONF") && got_core=$(sha_of "$CORE_CONF") || return 1
+    [ "$got_cfg" = "$want_cfg" ] && [ "$got_core" = "$want_core" ] || return 1
+    core_intent_vk || return 1
+    ! stop_present
+}
+worker() {
+    managed_ready || return 1
+    # The owned-output mode refuses an existing output not belonging to this
+    # collector. No adoption of an unknown provider is attempted here.
+    exec "$BIN" -mode run-nightly -config "$CONF" 1000>&-
+}
+start_service() {
+    managed_ready || return 0
+    procd_open_instance teams
+    # Re-evaluate the gate for each procd respawn.
+    procd_set_param command "$SERVICE" worker
+    procd_set_param respawn 3600 10 5
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_set_param file "$CONF"
+    procd_close_instance
+}
+hold() {
+    managed_identity || return 1
+    if [ ! -e "$STOPDIR" ] && [ ! -L "$STOPDIR" ]; then mkdir -m 700 "$STOPDIR" || return 1; fi
+    secure_dir "$STOPDIR" || return 1
+    "$SERVICE" stop
+}
