@@ -159,6 +159,48 @@ stop_exact() {
 }
 
 STAGED=''; PRIVATE_DIR=''; BACKUP=''; OLD_STOPPED=0; REPLACED=0; NEWPID=''; NEWSTART=''; STAGE_FD=0; BACKUP_FD=0
+cleanup_safe_parents() {
+    # Restrict automatic consumption to the normal Entware directory and
+    # decline if any parent could be replaced by an unprivileged writer.
+    [ "$final_dir" = /opt/bin ] && [ "$(id -u)" = 0 ] || return 1
+    for safe_dir in / /opt /opt/bin; do
+        [ -d "$safe_dir" ] && [ ! -L "$safe_dir" ] || return 1
+        set -- $(ls -ldn "$safe_dir" 2>/dev/null) || return 1
+        [ "${3:-}" = 0 ] || return 1
+        case "${1:-}" in d????-??-?) ;; *) return 1 ;; esac
+    done
+}
+cleanup_consumed_source() {
+    # --consume is explicit permission to remove the caller's download, but
+    # never remove a new file which reused that pathname while we were running.
+    [ "$CONSUME" = 1 ] || return 0
+    [ "${SOURCE%/*}" = /opt/bin ] || return 0
+    case "${SOURCE##*/}" in ''|.|..) return 0 ;; esac
+    [ -n "$SOURCE" ] && [ "$SOURCE" != "$FINAL" ] && [ ! -L "$SOURCE" ] && [ -f "$SOURCE" ] || return 0
+    [ "/proc/$$/fd/8" -ef "$SOURCE" ] 2>/dev/null || return 0
+    [ "$(sha "$SOURCE")" = "$NEWSHA" ] || return 0
+    # Rename into our private directory on the same filesystem before the
+    # final identity check. If another updater replaced SOURCE just before
+    # the rename, its file is retained in quarantine instead of being deleted.
+    source_dir=$(CDPATH='' cd -P "${SOURCE%/*}" 2>/dev/null && pwd -P) || return 0
+    [ "$source_dir" = "$final_dir" ] && [ "${PRIVATE_DIR%/*}" = /opt/bin ] &&
+        cleanup_safe_parents && [ -d "$PRIVATE_DIR" ] && [ ! -L "$PRIVATE_DIR" ] || return 0
+    set -- $(ls -ldn "$PRIVATE_DIR" 2>/dev/null) || return 0
+    [ "${1:-}:${3:-}" = "drwx------:$(id -u)" ] || return 0
+    consumed=$PRIVATE_DIR/consumed-source
+    [ ! -e "$consumed" ] && [ ! -L "$consumed" ] || return 0
+    mv "$SOURCE" "$consumed" 2>/dev/null || return 0
+    if cleanup_safe_parents && [ ! -L "$PRIVATE_DIR" ] && [ ! -L "$consumed" ] && [ -f "$consumed" ] &&
+       [ "/proc/$$/fd/8" -ef "$consumed" ] 2>/dev/null && [ "$(sha "$consumed")" = "$NEWSHA" ]; then
+        if rm -f "$consumed"; then
+            log 'consumed update download removed after confirmed installation'
+        else
+            log "confirmed installation; download retained in $PRIVATE_DIR"
+        fi
+    else
+        log "unconfirmed download retained for recovery in $PRIVATE_DIR"
+    fi
+}
 cleanup_stage() {
     # A name may have been reused after mv. Unlink only if it still names the
     # original inode held open by this process; otherwise leave it alone.
@@ -336,6 +378,7 @@ if wait_any_healthy "$NEWSHA" ''; then
     trap '' INT TERM HUP
     log "UPDATED: SHA, PID, socket and HTTP verified; reported version $FOUND_VERSION (no separate expected-version argument)"
     cleanup_backup
+    cleanup_consumed_source
     cleanup_stage
     exit 0
 fi
