@@ -57,3 +57,4 @@ route    ustanovka-route.sh  /opt/bin/meridian-route:VERSION_ROUTE       дви�
 dns      ustanovka-dns.sh    /opt/bin/meridian-dns:VERSION_DNS           сервер DNS
 antidpi  ustanovka-antidpi.sh -                                            анти-DPI
 napryamuyu ustanovka-napryamuyu.sh -                                            домены Keenetic напрямую
+mss  ustanovka-mss.sh  -  MSS tunnel
