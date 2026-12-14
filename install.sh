@@ -4137,6 +4137,84 @@ fi
 INSTALL_RUNNING=1
 # fd 4 — экран для строк хода загрузки: их печатает наблюдатель, у которого stdout/stderr заглушены.
 exec 4>&1
+# Seed cron defaults only when the file contains no active configuration/jobs.
+# Existing user jobs and existing environment settings are never rewritten.
+meridian_cron_seed() (
+    _ce_file=$1
+    _ce_shell=$2
+    _ce_path=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin
+    # This function may run under a minimal installer/cron environment.
+    # Set its own path without changing the environment of the caller.
+    PATH=$_ce_path
+    export PATH
+    LC_ALL=C
+    export LC_ALL
+    [ -x "$_ce_shell" ] || return 1
+    _ce_dir=$(dirname "$_ce_file") || return 1
+    mkdir -p "$_ce_dir" || return 1
+    [ ! -L "$_ce_file" ] || return 1
+    if [ ! -e "$_ce_file" ]; then
+        ( umask 077; set -C; : > "$_ce_file" ) 2>/dev/null || return 1
+    fi
+    [ -f "$_ce_file" ] && [ -r "$_ce_file" ] && [ -w "$_ce_file" ] || return 1
+    # A previous invocation is recognised only if its exact marker and values
+    # occur before every active line and no later override exists. Other valid
+    # user settings may work, but are left unchanged and reported unverified.
+    _ce_valid_seed() {
+        awk -v shell="$_ce_shell" -v path="$_ce_path" '
+        /^[[:space:]]*$/ { next }
+        /^[[:space:]]*#/ {
+            if ($0 == "# meridian-cron-env-v1") { if (jobs) bad=1; marker++ }
+            next
+        }
+        /^[[:space:]]*SHELL[[:space:]]*=/ {
+            shells++; if (jobs || $0 != "SHELL=" shell) bad=1; next
+        }
+        /^[[:space:]]*PATH[[:space:]]*=/ {
+            paths++; if (jobs || $0 != "PATH=" path) bad=1; next
+        }
+        { jobs++; if (!marker || !shells || !paths) bad=1 }
+        END { exit !(marker == 1 && shells == 1 && paths == 1 && !bad) }
+        ' "$_ce_file"
+    }
+    # Also notify on an unchanged, verified seed: a prior invocation could
+    # have been interrupted after writing the headers but before cron.update.
+    if _ce_valid_seed; then
+        [ ! -L "$_ce_dir/cron.update" ] || return 1
+        printf 'root\n' >> "$_ce_dir/cron.update" || return 1
+        return 0
+    fi
+    if grep -Eq '^[[:space:]]*[^#[:space:]]' "$_ce_file"; then return 2; fi
+    # Append only; a simultaneous external writer is never overwritten.
+    # Comments without a terminal newline need separation from SHELL=.
+    if [ -s "$_ce_file" ]; then
+        _ce_last=$(tail -c 1 "$_ce_file" | od -An -t u1 | tr -d '[:space:]') || return 1
+        [ "$_ce_last" = 10 ] || printf '\n' >> "$_ce_file" || return 1
+    fi
+    printf '# meridian-cron-env-v1\nSHELL=%s\nPATH=%s\n' "$_ce_shell" "$_ce_path" >> "$_ce_file" || return 1
+    [ ! -L "$_ce_dir/cron.update" ] || return 1
+    printf 'root\n' >> "$_ce_dir/cron.update" || return 1
+    # Detect an external append ahead of our headers instead of claiming success.
+    _ce_valid_seed || return 2
+    return 0
+)
+
+# Ignore comments: only a cron command can count as a watchdog task.
+meridian_watchdog_present() {
+    awk '
+        /^[[:space:]]*(#|$)/ { next }
+        NF >= 7 {
+            i=6
+            if ($i == "env" || $i == "/usr/bin/env" || $i == "/opt/bin/env") i++
+            while (i <= NF && $i ~ /^[A-Za-z_][A-Za-z0-9_]*=/) i++
+            if ($i == "exec") i++
+            if ($i == "/opt/bin/sh" || $i == "/bin/sh" || $i == "sh") i++
+            if ($i == "/opt/etc/init.d/S99qwdtt" && $(i+1) == "watchdog") found=1
+        }
+        END { exit !found }
+    ' "$1" 2>/dev/null
+}
+
 trap na_vyhod_install EXIT
 say "=== Установка meridian ==="
 detect_arch
@@ -4152,6 +4230,16 @@ klient_snimok_do
 owrt_zapomnit
 download_bin
 setup_config
+# Before the init, route and DNS scripts add their cron jobs. On an existing
+# nonempty file leave all user jobs/settings intact and report uncertainty.
+if [ "${PLATFORM:-}" = "entware" ]; then
+    if meridian_cron_seed /opt/etc/crontabs/root /opt/bin/sh; then
+        MERIDIAN_CRON_ENV_STATE=managed
+    else
+        MERIDIAN_CRON_ENV_STATE=unverified
+        say "Расписание: SHELL/PATH не настроены автоматически — в существующем crontab есть задания или среда недоступна; проверьте /opt/etc/crontabs/root"
+    fi
+fi
 setup_initd
 install_openwrt_stack
 if [ "$PLATFORM" = "openwrt" ]; then
@@ -4284,8 +4372,8 @@ storozh_itog() {
 		chmod 644 /opt/etc/passwd 2>/dev/null || true
 		say "Расписание: в /opt/etc/passwd не было root — без него crond не выполнял задания; добавлен"
 	fi
-	if ! grep -q "S99qwdtt watchdog" "$_sc/root" 2>/dev/null; then
-		echo "*/5 * * * * /opt/etc/init.d/S99qwdtt watchdog >/dev/null 2>&1" >> "$_sc/root" 2>/dev/null || true
+	if ! meridian_watchdog_present "$_sc/root"; then
+		echo "*/5 * * * * PATH=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin /opt/bin/sh /opt/etc/init.d/S99qwdtt watchdog >/dev/null 2>&1" >> "$_sc/root" 2>/dev/null || true
 		say "Расписание: строка сторожа дописана"
 	fi
 	echo root >> "$_sc/cron.update" 2>/dev/null || true
@@ -4299,8 +4387,14 @@ storozh_itog() {
 		esac
 		sleep 1
 	done
-	if [ -n "$_sp" ]; then
-		say "Сторож: включён (crond работает, проверка туннеля каждые 5 минут)"
+	if [ -n "$_sp" ] && meridian_watchdog_present "$_sc/root"; then
+		if [ "${MERIDIAN_CRON_ENV_STATE:-unverified}" = "managed" ]; then
+			say "Сторож: crond запущен, задание есть в расписании; выполнение ещё не проверено"
+		else
+			say "Сторож: crond запущен и задание найдено, но SHELL/PATH cron не подтверждены"
+		fi
+	elif [ -n "$_sp" ]; then
+		say "ВНИМАНИЕ: crond запущен, но задание сторожа не найдено"
 	else
 		echo "[meridian][ВНИМАНИЕ] crond не запустился — сторож и диагностика по расписанию работать не будут."
 		echo "[meridian]   запустить вручную: crond -c /opt/etc/crontabs -b"

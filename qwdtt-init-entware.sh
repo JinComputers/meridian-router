@@ -1222,12 +1222,92 @@ mt_sync_mode() {
 
 # Самоустановка watchdog в cron — чтобы клиенту не нужно было лезть в консоль.
 # Вызывается при каждом start; если задача уже есть — ничего не делает.
+# Seed cron defaults only when the file contains no active configuration/jobs.
+# Existing user jobs and existing environment settings are never rewritten.
+meridian_cron_seed() (
+    _ce_file=$1
+    _ce_shell=$2
+    _ce_path=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin
+    # This function may run under a minimal installer/cron environment.
+    # Set its own path without changing the environment of the caller.
+    PATH=$_ce_path
+    export PATH
+    LC_ALL=C
+    export LC_ALL
+    [ -x "$_ce_shell" ] || return 1
+    _ce_dir=$(dirname "$_ce_file") || return 1
+    mkdir -p "$_ce_dir" || return 1
+    [ ! -L "$_ce_file" ] || return 1
+    if [ ! -e "$_ce_file" ]; then
+        ( umask 077; set -C; : > "$_ce_file" ) 2>/dev/null || return 1
+    fi
+    [ -f "$_ce_file" ] && [ -r "$_ce_file" ] && [ -w "$_ce_file" ] || return 1
+    # A previous invocation is recognised only if its exact marker and values
+    # occur before every active line and no later override exists. Other valid
+    # user settings may work, but are left unchanged and reported unverified.
+    _ce_valid_seed() {
+        awk -v shell="$_ce_shell" -v path="$_ce_path" '
+        /^[[:space:]]*$/ { next }
+        /^[[:space:]]*#/ {
+            if ($0 == "# meridian-cron-env-v1") { if (jobs) bad=1; marker++ }
+            next
+        }
+        /^[[:space:]]*SHELL[[:space:]]*=/ {
+            shells++; if (jobs || $0 != "SHELL=" shell) bad=1; next
+        }
+        /^[[:space:]]*PATH[[:space:]]*=/ {
+            paths++; if (jobs || $0 != "PATH=" path) bad=1; next
+        }
+        { jobs++; if (!marker || !shells || !paths) bad=1 }
+        END { exit !(marker == 1 && shells == 1 && paths == 1 && !bad) }
+        ' "$_ce_file"
+    }
+    # Also notify on an unchanged, verified seed: a prior invocation could
+    # have been interrupted after writing the headers but before cron.update.
+    if _ce_valid_seed; then
+        [ ! -L "$_ce_dir/cron.update" ] || return 1
+        printf 'root\n' >> "$_ce_dir/cron.update" || return 1
+        return 0
+    fi
+    if grep -Eq '^[[:space:]]*[^#[:space:]]' "$_ce_file"; then return 2; fi
+    # Append only; a simultaneous external writer is never overwritten.
+    # Comments without a terminal newline need separation from SHELL=.
+    if [ -s "$_ce_file" ]; then
+        _ce_last=$(tail -c 1 "$_ce_file" | od -An -t u1 | tr -d '[:space:]') || return 1
+        [ "$_ce_last" = 10 ] || printf '\n' >> "$_ce_file" || return 1
+    fi
+    printf '# meridian-cron-env-v1\nSHELL=%s\nPATH=%s\n' "$_ce_shell" "$_ce_path" >> "$_ce_file" || return 1
+    [ ! -L "$_ce_dir/cron.update" ] || return 1
+    printf 'root\n' >> "$_ce_dir/cron.update" || return 1
+    # Detect an external append ahead of our headers instead of claiming success.
+    _ce_valid_seed || return 2
+    return 0
+)
+
+# Ignore comments: only a cron command can count as a watchdog task.
+meridian_watchdog_present() {
+    awk '
+        /^[[:space:]]*(#|$)/ { next }
+        NF >= 7 {
+            i=6
+            if ($i == "env" || $i == "/usr/bin/env" || $i == "/opt/bin/env") i++
+            while (i <= NF && $i ~ /^[A-Za-z_][A-Za-z0-9_]*=/) i++
+            if ($i == "exec") i++
+            if ($i == "/opt/bin/sh" || $i == "/bin/sh" || $i == "sh") i++
+            if ($i == "/opt/etc/init.d/S99qwdtt" && $(i+1) == "watchdog") found=1
+        }
+        END { exit !found }
+    ' "$1" 2>/dev/null
+}
+
 ensure_cron() {
 	CRONFILE="/opt/etc/crontabs/root"
-	CRONLINE="*/5 * * * * /opt/etc/init.d/S99qwdtt watchdog >/dev/null 2>&1"
+	if meridian_cron_seed "$CRONFILE" /opt/bin/sh; then :
+	else echo "$(date): ВНИМАНИЕ: SHELL/PATH cron не настроены автоматически: проверьте $CRONFILE" >> "$LOG" 2>/dev/null || true; fi
+	CRONLINE="*/5 * * * * PATH=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin /opt/bin/sh /opt/etc/init.d/S99qwdtt watchdog >/dev/null 2>&1"
 	mkdir -p /opt/etc/crontabs 2>/dev/null
 	[ -f "$CRONFILE" ] || touch "$CRONFILE"
-	if ! grep -q "S99qwdtt watchdog" "$CRONFILE" 2>/dev/null; then
+	if ! meridian_watchdog_present "$CRONFILE"; then
 		echo "$CRONLINE" >> "$CRONFILE"
 		# 16.10.2026: BusyBox crond не замечает дописанной строки в уже прочитанном файле — перечитывает по
 		# cron.update (так делает и crontab -e). Без него сторож у уже работающего crond не запускался вовсе.

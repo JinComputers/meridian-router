@@ -454,11 +454,15 @@ relaypeer_sdelat() {
 }
 
 install_cron() {
-	CRONLINE="* * * * * $SELF >/dev/null 2>&1"
+	case "$CRONFILE" in
+		/opt/etc/*) CRONLINE="* * * * * PATH=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin /opt/bin/sh $SELF >/dev/null 2>&1" ;;
+		*) CRONLINE="* * * * * $SELF >/dev/null 2>&1" ;;
+	esac
 	mkdir -p "$(dirname "$CRONFILE")" 2>/dev/null
 	[ -f "$CRONFILE" ] || : > "$CRONFILE"
 	if grep -q "qwdtt-probe.sh" "$CRONFILE" 2>/dev/null; then
-		if grep -qxF "$CRONLINE" "$CRONFILE" 2>/dev/null; then
+		if grep -qxF "$CRONLINE" "$CRONFILE" 2>/dev/null ||
+			grep -qxF "* * * * * $SELF >/dev/null 2>&1" "$CRONFILE" 2>/dev/null; then
 			echo "задание уже в $CRONFILE — ничего не меняю"
 			ps w 2>/dev/null | grep -q '[c]rond' || crond -c "$(dirname "$CRONFILE")" >/dev/null 2>&1
 			return 0
