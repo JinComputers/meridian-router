@@ -4945,11 +4945,53 @@ HOOKEOF
 	return 0
 }
 hook_remove() { rm -f "$HOOK" 2>/dev/null; }
+# The managed clean-install header gives a narrow, content-based opt-in. A
+# marker alone, late headers, overrides or an unreadable file are not enough.
+meridian_route_cron_managed() (
+	[ -f "$1" ] && [ -r "$1" ] && [ ! -L "$1" ] || return 1
+	LC_ALL=C awk '
+		BEGIN { marker=0; shells=0; paths=0; jobs=0; bad=0 }
+		/^[[:space:]]*$/ { next }
+		/^[[:space:]]*#/ {
+			if ($0 == "# meridian-cron-env-v1") {
+				if (marker || shells || paths || jobs) bad=1
+				marker++
+			}
+			next
+		}
+		/^[[:space:]]*SHELL[[:space:]]*=/ {
+			if (!marker || shells || paths || jobs || $0 != "SHELL=/opt/bin/sh") bad=1
+			shells++; next
+		}
+		/^[[:space:]]*PATH[[:space:]]*=/ {
+			if (!marker || shells != 1 || paths || jobs ||
+			    $0 != "PATH=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin") bad=1
+			paths++; next
+		}
+		{ if (!marker || shells != 1 || paths != 1) bad=1; jobs++ }
+		END {exit !(marker == 1 && shells == 1 && paths == 1 && !bad)}
+	' "$1" 2>/dev/null
+)
+
+# Arguments keep the path used for selection separate from its file contents,
+# so the same logic can be tested using harmless files outside /opt.
+meridian_route_cronline() (
+	case "$1" in
+		/opt/etc/*)
+			if [ -x "$4" ] && meridian_route_cron_managed "$3"; then
+				printf '%s\n' "* * * * * PATH=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin /opt/bin/sh $2 ensure >/dev/null 2>&1 # $CRONMARK"
+				return 0
+			fi
+			;;
+	esac
+	printf '%s\n' "* * * * * $2 ensure >/dev/null 2>&1 # $CRONMARK"
+)
 cron_install() {
 	mkdir_for "$CRONFILE"
 	[ -f "$CRONFILE" ] || : > "$CRONFILE" 2>/dev/null
 	if ! grep -qF "$CRONMARK" "$CRONFILE" 2>/dev/null; then
-		echo "* * * * * $SELF ensure >/dev/null 2>&1 # $CRONMARK" >> "$CRONFILE" 2>/dev/null || return 1
+		_cronline=$(meridian_route_cronline "$CRONFILE" "$SELF" "$CRONFILE" /opt/bin/sh) || return 1
+		printf '%s\n' "$_cronline" >> "$CRONFILE" 2>/dev/null || return 1
 	fi
 	crond_ensure_running
 }
