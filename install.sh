@@ -2274,6 +2274,7 @@ binary_runs() {
 # Аргументы: имя-в-раздаче путь-назначения минимальный-размер [elf|script]
 fetch_to_target() {
 	SRCNAME="$1"; DEST="$2"; MINSIZE="$3"; KIND="${4:-elf}"
+	_PANEL_STRICT="${5:-}"
 	# FETCH_VERIFIED — БЫЛА ли сумма сверена с манифестом раздачи. Нужна тем, кто
 	# после установки записывает эталон: эталон, записанный от файла, который
 	# просто лёг, — это не эталон, а отпечаток, и сверка с ним не может покраснеть.
@@ -2281,6 +2282,12 @@ fetch_to_target() {
 	DDIR=$(dirname "$DEST")
 	TMPF="$DDIR/.$(basename "$DEST").incoming"
 	mkdir -p "$DDIR" 2>/dev/null || true
+	if [ "$_PANEL_STRICT" = panel-manifest-required ]; then
+		# Do not remove an unknown incoming or associated diagnostic file.
+		for _ps_file in "$TMPF" "$TMPF.err" "$TMPF.vstala" "$DDIR/.SHA256SUMS.$$" "$DDIR/.SHA256SUMS.$$.vstala"; do
+			[ ! -e "$_ps_file" ] && [ ! -L "$_ps_file" ] || { say "Панель: временный файл уже существует"; return 1; }
+		done
+	fi
 	rm -f "$TMPF" 2>/dev/null || true
 
 	AVAILKB=$(df $DF_OPT "$DDIR" 2>/dev/null | awk 'NR==2{print $4}')
@@ -2341,7 +2348,32 @@ fetch_to_target() {
 			# оболочка, мимо 2>/dev/null (дефект апдейтера 18.08.2026).
 			SZ=$( { wc -c < "$TMPF"; } 2>/dev/null | tr -d ' ')
 			[ -n "$SZ" ] || SZ=0
-			if [ "$SZ" -ge "$MINSIZE" ]; then GOT=1; USEDBASE="$base"; break; fi
+			if [ "$SZ" -ge "$MINSIZE" ]; then
+				if [ "$_PANEL_STRICT" = panel-manifest-required ]; then
+					# Bind this ELF to the manifest from THIS same source. If
+					# absent or mismatched, discard it and try the next source.
+					_ps_sums="$DDIR/.SHA256SUMS.$$"; _ps_want=""; _ps_have=""
+					if command -v sha256sum >/dev/null 2>&1 && dl "$_ps_sums" "$base/SHA256SUMS" 2>/dev/null; then
+						_ps_want=$(awk -v target="$SRCNAME" '$2 == target {seen++; if (NF == 2) value=$1; else bad=1} END {if (seen == 1 && !bad) print value}' "$_ps_sums" 2>/dev/null)
+						case "$_ps_want" in ''|*[!0-9a-f]*) _ps_want="";; esac
+						[ "${#_ps_want}" -eq 64 ] || _ps_want=""
+						if _ps_sha_line=$(sha256sum "$TMPF" 2>/dev/null); then
+							_ps_have=$(printf '%s
+' "$_ps_sha_line" | awk 'NR==1 {print $1}')
+							case "$_ps_have" in ''|*[!0-9a-f]*) _ps_have="";; esac
+							[ "${#_ps_have}" -eq 64 ] || _ps_have=""
+						fi
+					fi
+					rm -f "$_ps_sums" 2>/dev/null || true
+					if [ -z "$_ps_want" ] || [ "$_ps_want" != "$_ps_have" ]; then
+						rm -f "$TMPF" 2>/dev/null || true
+						say "Панель: сумма источника $base отсутствует или не совпадает — пробую следующий"
+						continue
+					fi
+					FETCH_VERIFIED=1
+				fi
+				GOT=1; USEDBASE="$base"; break
+			fi
 			say "  с $base пришло $SZ Б (меньше $MINSIZE) — обрывок, беру следующий источник"
 		else
 			_rc=$?
@@ -2401,7 +2433,7 @@ fetch_to_target() {
 
 	# Сумма — если и опубликована, и есть чем считать. Не отказ при отсутствии
 	# sha256sum на прошивке, но заметная строка.
-	if command -v sha256sum >/dev/null 2>&1; then
+	if [ "$FETCH_VERIFIED" != 1 ] && command -v sha256sum >/dev/null 2>&1; then
 		SUMS="$DDIR/.SHA256SUMS.$$"
 		if dl "$SUMS" "$USEDBASE/SHA256SUMS" 2>/dev/null; then
 			WANT=$(awk -v n="$SRCNAME" '$2 == n {print $1}' "$SUMS" 2>/dev/null | head -1)
@@ -4033,7 +4065,7 @@ install_web() {
 	# Качаем НЕ поверх боевого файла. Прежняя строка писала прямо в $WEBBIN, и
 	# оборванное скачивание оставляло роутер без панели — ровно это и случилось
 	# 17.08.2026, только через другой путь.
-	if ! fetch_to_target "$WEBFILE" "$WEBBIN" 1000000; then
+	if ! fetch_to_target "$WEBFILE" "$WEBBIN" 1000000 elf panel-manifest-required; then
 		say "Веб-панель не скачалась (не критично) — прежняя панель, если была, не тронута"
 		return
 	fi
