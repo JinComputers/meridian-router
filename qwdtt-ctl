@@ -1245,10 +1245,11 @@ transport_perezapusk() {
 # следующим живым; клиент 4.3.16 /v1/params не умеет, адрес входа лежит в конфиге с установки). Команда `meridian-ctl peer refresh` спрашивает у API
 # текущий вход ключа (GET /v1/params?key=…&transports=tcp,tls — только tcp/tls-записи) и ПОДМЕНЯЕТ В КОНФИГЕ ТОЛЬКО АДРЕС (host) входа:
 # PEER, а если RAW_PEER задан явно — и он (init строит -peer из RAW_PEER, иначе из host(PEER):56004). Порт и RELAY_PEER не трогаем.
-# Входы из tcp/tls-ответа — узлы, где UDP режут, поэтому при смене входа ставим TRANSPORT=tcp (клиент идёт на host по TCP 56004 и TLS 443).
+# Запрос tcp/tls выбирает адрес. Режим TRANSPORT и порядок релеев задаются отдельно.
+# При смене и возврате адреса их не записываем, сохраняя также отсутствие явного TRANSPORT.
 # Безопасность: ключ уходит в curl через stdin (-K -), не в аргументы (их видно в ps); пин ключа сертификата для адресов :21947;
 # отказный/пустой ответ — ничего не меняем; не чаще раза в 10 минут (--force снимает); замок; после смены ждём «Авторизован» от клиента,
-# иначе возвращаем прежние PEER/RAW_PEER/TRANSPORT и перезапускаем.
+# иначе возвращаем прежние PEER/RAW_PEER и перезапускаем.
 PEER_APIS="${QWDTT_PEER_APIS:-https://cdn.jincomputers.win https://api-ru.meridianvpn.org https://api-fr.meridianvpn.org}"
 PEER_API_PIN="${QWDTT_PEER_PIN:-sha256//bYxJBY7Uhz34CkyyssvHci+ihjsypwu//acXo1fsIbw=}"
 PEER_STAMP="${QWDTT_PEER_STAMP:-/opt/var/run/qwdtt-peer-refresh.stamp}"
@@ -1342,7 +1343,6 @@ peer_n_auth() { _pn=$(grep -c "Авторизован: assigned_ip" "$LOG" 2>/de
 peer_vernut() { # прежние значения обратно, перезапуск
 	set_conf PEER "$_pr_old_peer" >/dev/null 2>&1
 	[ -n "$_pr_old_raw" ] && set_conf RAW_PEER "$_pr_old_raw" >/dev/null 2>&1
-	set_conf TRANSPORT "${_pr_old_tr:-auto}" >/dev/null 2>&1
 	transport_perezapusk >/dev/null 2>&1
 }
 peer_cmd() {
@@ -1368,16 +1368,15 @@ peer_cmd() {
 	[ -n "$_pr_host" ] || { peer_say "API не дал вход (нет ответа или отказ) — адрес входа не меняю"; return 1; }
 	case "$_pr_host" in ''|*[!A-Za-z0-9.-]*|-*|.*) peer_say "API прислал странный адрес входа — не меняю"; return 1 ;; esac
 	[ "${#_pr_host}" -le 253 ] || { peer_say "API прислал слишком длинный адрес входа — не меняю"; return 1; }
-	_pr_old_peer="$PEER"; _pr_old_raw="${RAW_PEER:-}"; _pr_old_tr="${TRANSPORT:-}"
+	_pr_old_peer="$PEER"; _pr_old_raw="${RAW_PEER:-}"
 	_pr_cur="${PEER%:*}"; _pr_port="${PEER##*:}"
 	if [ "$_pr_host" = "$_pr_cur" ] && { [ -z "$_pr_old_raw" ] || [ "${_pr_old_raw%:*}" = "$_pr_host" ]; }; then
 		peer_say "вход прежний ($_pr_host) — менять нечего"; return 0
 	fi
-	if [ "$_pr_dry" = 1 ]; then peer_say "сухой прогон: заменил бы вход $_pr_cur на $_pr_host (порт и RELAY_PEER не трогаю), TRANSPORT=tcp"; return 0; fi
+	if [ "$_pr_dry" = 1 ]; then peer_say "сухой прогон: заменил бы вход $_pr_cur на $_pr_host (порт, RELAY_PEER и TRANSPORT не меняю)"; return 0; fi
 	peer_say "вход меняется: $_pr_cur → $_pr_host"
 	set_conf PEER "$_pr_host:$_pr_port" || { peer_say "не удалось записать PEER — ничего не менял"; return 1; }
 	[ -n "$_pr_old_raw" ] && set_conf RAW_PEER "$_pr_host:${_pr_old_raw##*:}"
-	set_conf TRANSPORT tcp
 	_pr_n0=$(peer_n_auth)
 	transport_perezapusk || { peer_vernut; peer_say "ОТКАТ: клиент не поднялся с новым входом ($TRANSPORT_POCHEMU) — вернул прежний $_pr_cur"; return 1; }
 	_pr_k=0
