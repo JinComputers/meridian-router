@@ -3696,6 +3696,10 @@ meridian_vzyat_ssylki() {
     [ -n "${MERIDIAN_RELAY_LINKS_URL:-$MERIDIAN_API_BASE}" ] || return 1
     _rv_url="${MERIDIAN_RELAY_LINKS_URL:-$MERIDIAN_API_BASE/v1/relay-links?format=text}"
     _rv_out=$(meridian_api_request 20 "$_rv_url" "$_rv_body" 2>/dev/null) || return 1
+    printf '%s\n' "$_rv_out" | awk '
+      NR==1 && /^VK=([a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*)?$/ {v=1}
+      NR==2 && /^DION=([a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*)?$/ {d=1}
+      END{if(NR!=2||!v||!d)exit 1}' || return 1
     _rv_vk=$(printf '%s\n' "$_rv_out" | sed -n 's/^VK=//p')
     _rv_dion=$(printf '%s\n' "$_rv_out" | sed -n 's/^DION=//p')
     case "$_rv_vk,$_rv_dion" in *[!A-Za-z0-9_,-]*) return 1;; esac
@@ -3703,6 +3707,34 @@ meridian_vzyat_ssylki() {
     SV_VK="$_rv_vk"; SV_DION="$_rv_dion"
     return 0
 }
+
+
+# Restore only missing DION settings. Never source the subscriber configuration.
+meridian_missing_rooms() (
+    f=$(readlink -f "$CONF_FILE") || exit 1
+    base=$(readlink -f "$CONF_DIR") || exit 1
+    case "$f" in "$base/meridian.conf"|"$base/qwdtt.conf") ;; *) exit 1;; esac
+    [ -f "$f" ] && [ ! -L "$f" ] || exit 1
+    before=$(sha256sum "$f" | awk 'NR==1{print $1}')
+    [ -n "$before" ] || exit 1
+    awk '
+      /^[ \t]*(export[ \t]+)?DION[ \t]*=/ { if (++n>1 || !/^DION=("")?$/) exit 1 }
+      /^[ \t]*(export[ \t]+)?PASSWORD[ \t]*=/ {if (++p>1 || !/^PASSWORD="[a-zA-Z0-9_-]+"$/) exit 1}
+      /^[ \t]*(export[ \t]+)?DEVICE_ID[ \t]*=/ {if (++d>1 || !/^DEVICE_ID="[a-zA-Z0-9_-]+"$/) exit 1}
+      END{if(p!=1||d!=1)exit 1}' "$f" || exit 1
+    [ "$(sed -n 's/^PASSWORD="\(.*\)"$/\1/p' "$f")" = "$PASSWORD" ] &&
+    [ "$(sed -n 's/^DEVICE_ID="\(.*\)"$/\1/p' "$f")" = "$DEVICE_ID" ] || exit 1
+    [ "$(klyuch_pole bound)" = this ] || exit 1
+    meridian_vzyat_ssylki && [ -n "$SV_DION" ] || exit 1
+    umask 077
+    tmp=$(mktemp "$base/.rooms.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' "$SV_DION" | awk 'NR==1{rooms=$0;next} /^DION=/{print "DION=\"" rooms "\"";done=1;next} {print} END{if(!done) print "DION=\"" rooms "\""}' - "$f" >"$tmp" &&
+    chmod 600 "$tmp" && [ "$(readlink -f "$CONF_FILE")" = "$f" ] &&
+    [ "$(sha256sum "$f" | awk 'NR==1{print $1}')" = "$before" ] &&
+    mv -f "$tmp" "$f" || exit 1
+)
 
 
 klyuch_pri_nalichnom_konfige() {
@@ -3719,6 +3751,15 @@ klyuch_pri_nalichnom_konfige() {
 	elif ! klyuch_proverit; then
 		etap "Ошибка: $KLYUCH_POCHEMU"
 		etap "  Настройки не менялись, установка продолжается; ключ можно сменить в панели или запустить установку с RECONFIG=1."
+	elif grep -Eq '^DION="[^"]+"$' "$CONF_FILE"; then
+		etap "DION: оставлены сохранённые комнаты."
+	elif meridian_missing_rooms; then
+		etap "DION: комнаты получены и сохранены. Подключение проверяется отдельно."
+	else
+		etap "DION: загрузка комнат не подтверждена. Настройки сохранены."
+	fi
+	if grep -Eq '^TRANSPORT="?(tcp|direct)"?$' "$CONF_FILE"; then
+		etap "Ручной режим отключает резерв. Для автоматического выбора выполните meridian-ctl transport auto."
 	fi
 	PASSWORD="$_kn_sp"; DEVICE_ID="$_kn_sd"
 	return 0
@@ -3892,7 +3933,7 @@ meridian_hw_id() {
 		read PASSWORD || PASSWORD=""
 		_ist_pass="спрошен у человека"
 	done
-	# При переустановке сохраняем ручные ссылки; серверный пул — только новой установке.
+	# Дополняем пустой список и сохраняем ручные настройки.
 	SV_VK=""; SV_DION="${DION:-}"
 	if [ -f "$CONF_FILE" ]; then
 		_rv_saved=$(sed -n 's/^VK_HASHES="\([^"]*\)"$/\1/p' "$CONF_FILE" | head -1)
@@ -3901,6 +3942,7 @@ meridian_hw_id() {
 		_rv_saved=$(sed -n 's/^DION="\([^"]*\)"$/\1/p' "$CONF_FILE" | head -1)
 		case "$_rv_saved" in *[!A-Za-z0-9_,:/?=\&-]*) _rv_saved="";; esac
 		[ -n "$SV_DION" ] || SV_DION="$_rv_saved"
+		if [ -z "$SV_DION" ] && meridian_vzyat_ssylki; then :; fi
 	else
 		_rv_manual_dion="$SV_DION"
 		if meridian_vzyat_ssylki; then
@@ -3957,6 +3999,8 @@ EOF
 	# что у пробника: <шлюз>:56004); пробник на чистую установку больше не ставится — пишем сразу.
 	chmod 600 "$CONF_FILE"
 	say "Конфиг сохранён: $CONF_FILE"
+	if [ -n "$SV_DION" ]; then etap "DION: комнаты сохранены. Подключение проверяется отдельно."
+	else etap "DION: комнаты не получены. Проверьте доступ к API и повторите установку с доступным интернетом."; fi
 	opkgtun_vybor
 	# ОТКУДА взялось каждое значение. Пароль и хеши не печатаем — только источник.
 	say "  адрес сервера: $PEER ($_ist_peer)"
@@ -6247,6 +6291,9 @@ if teams_one_slot_gate >/dev/null 2>&1; then
     QWDTT_VERBOSE=1 say "Компонент VK Teams установлен. Подключение нужно проверить отдельно."
 else
     say "Код завершения дополнительного этапа VK Teams — $?"
+    if [ "${PLATFORM:-}" = entware ] && [ "${MERIDIAN_INSTALLED_CLIENT:-}" = 4.3.29.3 ]; then
+        QWDTT_VERBOSE=1 say "На Entware для VK Teams нужен совместимый комплект панели и клиента. Установка DION проверяется отдельно."
+    fi
     QWDTT_VERBOSE=1 say "Необязательный этап VK Teams не пройден, стандартная установка сохранена."
 fi
 QWDTT_VERBOSE=1 say "Готово. Установка Meridian завершена."
