@@ -417,6 +417,71 @@ else
 	BACKUP_DIR="${QWDTT_BACKUP_DIR:-/opt/var/backup/qwdtt}"
 fi
 # Определяем до создания файлов: переустановка никогда не изменяет маршруты.
+# До создания .hero-seed-pending и журнала. Этот предварительный осмотр
+# не берёт блокировку панели и сам не запускает клиент либо восстановление.
+meridian_standard_install_ok() (
+	_mg_bin=${INSTALL_DIR%/}
+	_mg_conf=${CONF_DIR%/}
+	_mg_alt=$_mg_conf
+	case "$_mg_conf" in
+		*/qwdtt) _mg_alt=${_mg_conf%/*}/meridian ;;
+		*/meridian) _mg_alt=${_mg_conf%/*}/qwdtt ;;
+	esac
+	# Считаем занятым и незавершённый журнал без installed. В частности,
+	# возможны pending, held, старые поколения и битые ссылки.
+	_mg_free() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+	case "${PLATFORM:-}" in
+		entware)
+			# Как в teamsFencedKitDirectoryAt и slots433Dir, родитель bin
+			# задаёт префикс Entware. Подмена INSTALL_DIR действует и на стенде.
+			_mg_life=${_mg_bin%/*}/meridian
+			for _mg_mark in .meridian-entware-teams-kit-fenced .meridian-entware-slots-433 \
+				.meridian-entware-teams-kit-fenced-v2 .meridian-mss-core-stage-4.3.32 \
+				.qwdtt-ota-transition .meridian-mss-helper-init-4.3.32 meridian-life-433; do
+				_mg_free "$_mg_life/$_mg_mark" || exit 1
+			done ;;
+		openwrt)
+			# kitRoot из client_kit_panel_runtime.go, включая CURRENT и stock-guard.
+			_mg_free "${_mg_bin%/*}/lib/meridian-ota" || exit 1
+			# Не перезаписываем служебную обёртку панели и её журнал отката.
+			_mg_free "$_mg_bin/qwdtt-web.bridge-state" || exit 1
+			_mg_free "${_mg_bin%/*}/lib/meridian-panel/qwdtt-web" || exit 1 ;;
+		*) exit 0 ;; # Диагностика неопределённой платформы остаётся в check_env.
+	esac
+	for _mg_dir in "$_mg_conf" "$_mg_alt"; do
+		if [ "$PLATFORM" = entware ]; then
+			for _mg_mark in .meridian-entware-kit .meridian-entware-teams-kit .meridian-entware-teams-kit-v2; do
+				_mg_free "$_mg_dir/$_mg_mark" || exit 1
+			done
+		fi
+		# Только чтение. Не подключать конфиг как shell-код. Поддерживаем оба
+		# исторических имени каталога и файла, включая штатные симлинки.
+		for _mg_cfg in "$_mg_dir/qwdtt.conf" "$_mg_dir/meridian.conf"; do
+			_mg_free "$_mg_cfg" && continue
+			[ -f "$_mg_cfg" ] && [ -r "$_mg_cfg" ] || exit 1
+			LC_ALL=C awk '
+				/^[[:space:]]*CLIENT_VER[[:space:]]*=/ {
+					sub(/^[^=]*=[[:space:]]*["\047]?/, "")
+					if ($0 ~ /^4\.3\.3[0-3]([.+"\047#[:space:]-]|$)/ ||
+					    $0 ~ /^4\.3\.29-teams40-registry-r2(["\047#[:space:]]|$)/) exit 1
+				}' "$_mg_cfg" >/dev/null 2>&1 || exit 1
+		done
+	done
+	# Ссылка на выбранное поколение может остаться после потери каталога OTA.
+	# Простые qwdtt ↔ meridian и другие исторические ссылки не считаем OTA.
+	for _mg_file in qwdtt meridian meridian-ctl qwdtt-ctl meridian-run qwdtt-run; do
+		[ -L "$_mg_bin/$_mg_file" ] || continue
+		_mg_link=$(readlink "$_mg_bin/$_mg_file" 2>/dev/null) || exit 1
+		case "/$_mg_link" in */meridian-ota/*|*/.meridian-entware-*/?*) exit 1 ;; esac
+	done
+	exit 0
+)
+if [ -z "${QWDTT_INSTALL_SOURCE_ONLY:-}" ] && ! meridian_standard_install_ok; then
+	echo "[meridian] Установка остановлена. Обнаружен управляемый комплект, следы обновления или недоступны настройки. Проверьте обновления в панели Meridian." >&2
+	exit 1
+fi
+
+
 HERO_SEED_FRESH=1
 for _hf in "$CONF_DIR/qwdtt.conf" "$CONF_DIR/meridian.conf" "$CONF_DIR/meridian-dns.yaml" "$CONF_DIR/meridian-gruppy.json" "$CONF_DIR/.spisok-po-umolchaniyu" "$CONF_DIR/.telegram-po-umolchaniyu" "$CONF_DIR/meridian-mode.state"; do
     [ ! -e "$_hf" ] || HERO_SEED_FRESH=0
@@ -861,7 +926,7 @@ klient_zhiv() {
 	for _kp in /proc/[0-9]*; do
 		[ -r "$_kp/cmdline" ] || continue
 		_kc=$( { tr '\0' ' ' < "$_kp/cmdline"; } 2>/dev/null || true)
-		case " $_kc" in *" $BIN_PATH "*) return 0 ;; esac
+		case " $_kc" in *" $BIN_PATH "*|*" $INSTALL_DIR/qwdtt "*) return 0 ;; esac
 	done
 	return 1
 }
@@ -1349,6 +1414,240 @@ KLYUCH_BOT="@jincomputers_bot"
 KLYUCH_OTVET=""
 KLYUCH_POCHEMU=""
 KLYUCH_OTKAZ=0
+
+# Файлы дистрибутива могут скачиваться с редиректом. Для ключа это недопустимо.
+# Только проверяемый HTTPS, один вызов на операцию. Урезанному wget без запрета
+# перенаправлений ключ не передаём. На Keenetic таймаут задаёт run_limited.
+MERIDIAN_API_TOOL=""
+MERIDIAN_API_BASE=""
+
+MERIDIAN_INSTALLED_CLIENT=""
+MERIDIAN_ALIAS=""
+meridian_client_pin() {
+	case "$1" in
+		meridian-4.3.29.3-arm64) echo '512c0d4f8c7c2bb13361828d05bb49b4f750bc23406ec0ee2a57cd09f4aa6afd' ;;
+		meridian-4.3.29.3-armv7) echo '6815621a2626f0f92e1e6823138ec54032c22e51cf296c4935329aed38c5a5c5' ;;
+		meridian-4.3.29.3-mips) echo '54e90307c293b729e0c98b99954fb59c0f475d30de221a72a787c9c8e451e3d8' ;;
+		meridian-4.3.29.3-mipsle) echo '8c4b076684b0d1c9660820acd62fd990e1074ee1cac3c8768af7909070662f69' ;;
+		meridian-4.3.29.3-mips64) echo '2c03f3df5cf4cce4ce4a46e5865ce575a19cafc46366e56a243d9a027b5aaee3' ;;
+		meridian-4.3.29.3-x86) echo '1b322883e7175980137fda43bea2892eef06da472fd87fc6a53588442b563272' ;;
+		meridian-4.3.29.3-x86_64) echo 'c5331367a9832fe5511f1e3ead397119ed75b901b2ea20262fe9d846e18176a0' ;;
+		*) return 1 ;;
+	esac
+}
+
+# Entware replaces a single executable. Keep its verified predecessor on the
+# same filesystem until the final path passes -version. No configuration edits
+# happen between creating and releasing this copy.
+MERIDIAN_PREV_DIR=""
+meridian_keep_previous() {
+	[ "$PLATFORM" = entware ] && [ "$MERIDIAN_BEFORE_CLIENT" != empty ] || return 0
+	[ -z "$MERIDIAN_PREV_DIR" ] || return 1
+	_mkp=$(mktemp -d "$INSTALL_DIR/.meridian-previous.XXXXXXXX") || return 1
+	_mkp_file="$_mkp/client"
+	if ln "$BIN_PATH" "$_mkp_file" 2>/dev/null || cp -p "$BIN_PATH" "$_mkp_file" 2>/dev/null; then
+		if [ -f "$_mkp_file" ] && [ ! -L "$_mkp_file" ] && _mkp_sha=$(sha256sum "$_mkp_file") && [ "${_mkp_sha%% *}" = "$MERIDIAN_BEFORE_CLIENT" ]; then
+			MERIDIAN_PREV_DIR=$_mkp
+			return 0
+		fi
+	fi
+	rm -f "$_mkp_file" 2>/dev/null || :
+	rmdir "$_mkp" 2>/dev/null || :
+	return 1
+}
+meridian_release_previous() {
+	[ -n "$MERIDIAN_PREV_DIR" ] || return 0
+	_mrp_dir=$MERIDIAN_PREV_DIR
+	MERIDIAN_PREV_DIR=""
+	rm -f "$_mrp_dir/client" && rmdir "$_mrp_dir" || say "Сохранена копия клиента в $_mrp_dir"
+}
+meridian_recover_previous() {
+	[ -n "$MERIDIAN_PREV_DIR" ] || return 0
+	_mrp_b="$MERIDIAN_PREV_DIR/client"
+	_mrp_now=$(meridian_current_client) || _mrp_now=unknown
+	if [ "$_mrp_now" = "$MERIDIAN_BEFORE_CLIENT" ]; then
+		meridian_release_previous
+		return 0
+	fi
+	if [ "$_mrp_now" = "$(meridian_client_pin "meridian-4.3.29.3-$ARCH")" ] &&
+	   meridian_standard_install_ok && [ -f "$_mrp_b" ] && [ ! -L "$_mrp_b" ] &&
+	   _mrp_sha=$(sha256sum "$_mrp_b") && [ "${_mrp_sha%% *}" = "$MERIDIAN_BEFORE_CLIENT" ] &&
+	   [ "$(meridian_current_client)" = "$_mrp_now" ] && mv -f "$_mrp_b" "$BIN_PATH" &&
+	   [ "$(meridian_current_client)" = "$MERIDIAN_BEFORE_CLIENT" ]; then
+		rmdir "$MERIDIAN_PREV_DIR" 2>/dev/null || :
+		MERIDIAN_PREV_DIR=""
+		echo "[meridian] Восстановлен прежний файл клиента." >&2
+	else
+		echo "[meridian] Не удалось подтвердить возврат клиента. Проверьте $BIN_PATH и $_mrp_b." >&2
+	fi
+	return 0
+}
+
+meridian_target_unchanged() {
+	if [ -n "${MERIDIAN_ALIAS:-}" ]; then
+		[ -L "$INSTALL_DIR/qwdtt" ] && [ "$(readlink "$INSTALL_DIR/qwdtt")" = "$MERIDIAN_ALIAS" ] && [ "$BIN_PATH" = "$INSTALL_DIR/meridian" ]
+	else
+		[ ! -L "$BIN_PATH" ]
+	fi
+}
+meridian_checked_version() (
+	[ -x "$1" ] && [ -f "$1" ] && [ ! -L "$1" ] || exit 1
+	_cv=$(run_limited 15 "$1" -version < /dev/null 2>/dev/null) || exit 1
+	[ "$_cv" = 4.3.29.3 ]
+)
+meridian_current_client() (
+	meridian_target_unchanged || exit 1
+	if [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then echo empty; exit 0; fi
+	[ -f "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ] || exit 1
+	_sum=$(sha256sum "$BIN_PATH" 2>/dev/null) || exit 1
+	_sum=${_sum%% *}
+	case "$ARCH:$_sum" in
+		arm64:a567481581478e5b8a3f3079bd88e3176b0ee7eb2b14e1ccb6f2d4cfe5a32eb3|armv7:9f7f87d5b346733f55e79e3f3e9adf6e831d4fbb6f0eb4502fb29b53316982d5|mips:42e4c672b96a29a36284f1885e6d6992e7b2192740dfa3416022955b1b359b5c|mipsle:cbb5810fc8ddbbab1818029f4d86265df05ff91ffdd64cbc62661e04ccde9daf|mips64:61ba51ab71ad3a772cae56d3cf1e444c1af324b8d45aaeb88b5eff0b4de34255|x86:936451aeb4d11d0b8e6c0d39b09fe4ed31cfa8ae0c62fbda87d14a58beec39b5|x86_64:f8a0e5a544c00904c9b9d365d9b3c830b636fda88566f08a5267daa5586e510e|mipsle:822c7a2d8d8323cde44dbe0509a30a51383f7f5b495b23fec5c1f2cba267a001) ;;
+		*) [ "$_sum" = "$(meridian_client_pin "meridian-4.3.29.3-$ARCH")" ] || exit 1 ;;
+	esac
+	printf '%s\n' "$_sum"
+)
+meridian_client_preflight() {
+	[ "$QWDTT_CHANNEL" = bin ] || return 0
+	command -v sha256sum >/dev/null 2>&1 || die "Для проверки клиента нужен sha256sum."
+	meridian_standard_install_ok || die "Обновление клиента уже выполняется. Проверьте панель Meridian."
+	if [ "$BIN_PATH" = "$INSTALL_DIR/qwdtt" ] && [ -L "$BIN_PATH" ]; then
+		MERIDIAN_ALIAS=$(readlink "$BIN_PATH") || die "Не прочитать ссылку клиента."
+		case "$MERIDIAN_ALIAS" in
+			meridian|./meridian|"$INSTALL_DIR/meridian") BIN_PATH="$INSTALL_DIR/meridian" ;;
+			*) die "Неизвестная ссылка на клиент. Установка остановлена." ;;
+		esac
+		[ -f "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ] || die "Нет обычного файла клиента."
+	fi
+	MERIDIAN_BEFORE_CLIENT=$(meridian_current_client) || die "Установленная версия клиента требует обновления через панель. Файл сохранён."
+}
+
+meridian_api_tool() {
+	if [ "$MERIDIAN_INSTALLED_CLIENT" = 4.3.29.3 ] && [ -z "${MERIDIAN_KEYCHECK_URL:-}" ] && [ -z "${MERIDIAN_RELAY_LINKS_URL:-}" ]; then
+		MERIDIAN_API_TOOL=meridian
+		return 0
+	fi
+	if command -v curl >/dev/null 2>&1; then MERIDIAN_API_TOOL=curl; return 0; fi
+	for _ma_w in wget wget-ssl; do
+		command -v "$_ma_w" >/dev/null 2>&1 || continue
+		_ma_v=$(run_limited 3 "$_ma_w" --no-config --max-redirect=0 --tries=1 --save-headers --version 2>/dev/null) || continue
+		case "$_ma_v" in "GNU Wget "*) MERIDIAN_API_TOOL=$_ma_w; return 0 ;; esac
+	done
+	return 1
+}
+
+# meridian_api_request секунды URL [JSON для POST]. В аргументах загрузчика
+# нет ключа. Временный каталог доступен только владельцу и удаляется при выходе.
+meridian_api_request() (
+	_ma_sec=$1; _ma_url=$2
+	case "$_ma_url" in *[[:space:][:cntrl:]]*|*'"'*|*'\'*|*'#'*|*'@'*) exit 1 ;; https://[a-zA-Z0-9[]*) ;; *) exit 1 ;; esac
+	umask 077
+	_ma_tmp=$(mktemp -d "${TMPDIR:-/tmp}/meridian-api.XXXXXXXX") || exit 1
+	trap 'rm -f "$_ma_tmp/url" "$_ma_tmp/post" "$_ma_tmp/reply"; rmdir "$_ma_tmp"' 0
+	trap 'exit 1' HUP INT TERM
+	ulimit -f 64 2>/dev/null || :
+	if [ "$#" = 3 ]; then
+		printf '%s' "$3" > "$_ma_tmp/post" || exit 1
+	fi
+	set --
+	if [ "$MERIDIAN_API_TOOL" = meridian ]; then
+		# run_limited starts its child in the background. Re-open stdin in that
+		# child so a shell cannot substitute /dev/null or consume the terminal.
+		printf '%s\n' "$_ma_url" > "$_ma_tmp/url" || exit 1
+		[ ! -f "$_ma_tmp/post" ] || cat "$_ma_tmp/post" >> "$_ma_tmp/url" || exit 1
+		run_limited "$_ma_sec" sh -c 'exec "$1" --installer-api < "$2"' sh "$BIN_PATH" "$_ma_tmp/url" || exit 1
+	elif [ "$MERIDIAN_API_TOOL" = curl ]; then
+		printf 'url = "%s"\n' "$_ma_url" > "$_ma_tmp/url" || exit 1
+		if [ -f "$_ma_tmp/post" ]; then
+			set -- -H 'Content-Type: application/json' --data-binary "@$_ma_tmp/post"
+		fi
+		_ma_code=$(run_limited "$_ma_sec" curl -q -gfsS --proto '=https' --max-redirs 0 --retry 0 \
+			--connect-timeout 5 --max-time "$_ma_sec" -w '%{http_code}' -o "$_ma_tmp/reply" "$@" -K "$_ma_tmp/url") || exit 1
+		[ "$_ma_code" = 200 ] || exit 1
+		cat "$_ma_tmp/reply"
+	else
+		case "$MERIDIAN_API_TOOL" in wget|wget-ssl) ;; *) exit 1 ;; esac
+		printf '%s\n' "$_ma_url" > "$_ma_tmp/url" || exit 1
+		if [ -f "$_ma_tmp/post" ]; then
+			set -- --header='Content-Type: application/json' --post-file="$_ma_tmp/post"
+		fi
+		run_limited "$_ma_sec" "$MERIDIAN_API_TOOL" --no-config --max-redirect=0 --tries=1 --save-headers \
+			-q -O "$_ma_tmp/reply" "$@" -i "$_ma_tmp/url" || exit 1
+		awk 'NR==1 && ($1 !~ /^HTTP\// || $2 != "200") {exit 1}
+			body {print; next} /^\r?$/ {body=1} END {if(!body) exit 1}' "$_ma_tmp/reply"
+	fi
+)
+
+# Установщик работает и без jq. Проверяем поля верхнего уровня, сохраняя
+# пробелы в строках. Вложенные данные партнёра не задают вердикт или тариф.
+meridian_api_answer() {
+	LC_ALL=C awk -v op="$1" '
+	function token(    t) {
+		sub(/^[[:space:]]+/, "", s)
+		if (!match(s, /^("([^"\\[:cntrl:]]|\\.)*"|-?(0|[1-9][0-9]*)(\.[0-9]+)?([Ee][+-]?[0-9]+)?|true|false|null|[][{}:,])/)) exit 1
+		t=substr(s,1,RLENGTH); s=substr(s,RLENGTH+1); return t
+	}
+	function value(t,d,    x,k,last) {
+		if (d>12 || t=="]" || t=="}" || t==":" || t==",") exit 1
+		if (t!="{" && t!="[") return
+		last=(t=="{" ? "}" : "]")
+		x=token()
+		if (x==last) return
+		while (1) {
+			if (t=="{") {
+				if (substr(x,1,1)!="\"" || token()!=":") exit 1
+				k=substr(x,2,length(x)-2)
+				x=token()
+				if (d==1) {
+					if (k in field || index(k,"\\")) exit 1
+					field[k]=x
+				}
+			}
+			value(x,d+1)
+			x=token()
+			if (x==last) return
+			if (x!=",") exit 1
+			x=token()
+		}
+	}
+	{ s=s $0 "\n" }
+	END {
+		if (token()!="{") exit 1
+		value("{",1)
+		if (s !~ /^[[:space:]]*$/ || field["status"]!="\"answered\"") exit 1
+		if (("stale" in field) && field["stale"]!="false") exit 1
+		if ((op=="health" || ("contract" in field)) && field["contract"]!="\"v1\"") exit 1
+		if (op=="health") exit 0
+		printf "{\"status\":\"answered\""
+		for (k in field)
+			if (k ~ /^(verdict|message|expires_at|trial|bound|tier)$/) printf ",\"%s\":%s",k,field[k]
+		print "}"
+	}'
+}
+
+meridian_api_select() {
+	MERIDIAN_API_BASE=""
+	meridian_api_tool || return 1
+	# Ручной адрес проверки не подменяем и не обращаемся к штатным API
+	# со стенда. Для произвольного пути ссылок есть MERIDIAN_RELAY_LINKS_URL.
+	if [ -n "${MERIDIAN_KEYCHECK_URL:-}" ]; then
+		case "$KLYUCH_URL" in
+			https://*/v1/key) MERIDIAN_API_BASE=${KLYUCH_URL%/v1/key} ;;
+			https://*) ;;
+			*) return 1 ;;
+		esac
+		return 0
+	fi
+	for _ma_base in https://cdn.jincomputers.win https://api-ru.meridianvpn.org https://api-fr.meridianvpn.org; do
+		_ma_health=$(meridian_api_request 5 "$_ma_base/v1/health" 2>/dev/null) || continue
+		printf '%s\n' "$_ma_health" | meridian_api_answer health || continue
+		MERIDIAN_API_BASE=$_ma_base
+		KLYUCH_URL="$_ma_base/v1/key"
+		return 0
+	done
+	return 1
+}
+
 # klyuch_data <unix> — дата по Москве (дд.мм.гггг); пусто, если date этой сборки BusyBox не понимает «-d @».
 klyuch_data() {
 	_kd=$(TZ=MSK-3 date -d "@$1" +%d.%m.%Y 2>/dev/null || true)
@@ -1377,16 +1676,18 @@ klyuch_proverit() {
 			etap "Ключ не проверен: в нём есть знаки, которых в ключах Meridian не бывает. Продолжаю; панель проверит ключ после запуска."
 			return 0 ;;
 	esac
-	_kq="$KLYUCH_URL?key=$PASSWORD"
-	case "${DEVICE_ID:-}" in ""|*[!A-Za-z0-9-]*) ;; *) _kq="$_kq&device_id=$DEVICE_ID" ;; esac
-	KLYUCH_OTVET=$(run_limited 20 $DL - "$_kq" 2>/dev/null | head -c 4000 | tr -d '\n\r' || true)
-	_kq=""
-	case "$KLYUCH_OTVET" in
-		*'"status":"answered"'*) ;;
-		*) KLYUCH_OTVET=""
-		   etap "Ключ не проверен: сервер ключей не ответил. Продолжаю; панель проверит ключ после запуска."
-		   return 0 ;;
-	esac
+	if meridian_api_select; then
+		_kq="$KLYUCH_URL?key=$PASSWORD"
+		case "${DEVICE_ID:-}" in ""|*[!A-Za-z0-9_-]*) ;; *) _kq="$_kq&device_id=$DEVICE_ID" ;; esac
+		if _kr=$(meridian_api_request 20 "$_kq" 2>/dev/null); then
+			KLYUCH_OTVET=$(printf '%s\n' "$_kr" | meridian_api_answer key) || KLYUCH_OTVET=""
+		fi
+		_kq=""; _kr=""
+	fi
+	if [ -z "$KLYUCH_OTVET" ]; then
+		etap "Ключ не проверен. Не удалось получить актуальный ответ сервера. Продолжаю установку, панель проверит ключ после запуска."
+		return 0
+	fi
 	_kv=$(klyuch_pole verdict)
 	_km=$(klyuch_pole message)
 	_ke=$(printf '%s' "$KLYUCH_OTVET" | sed -n 's/.*"expires_at":\([0-9]*\).*/\1/p' || true)
@@ -2040,6 +2341,7 @@ CREATED_LIST=""
 note_created() { [ -e "$1" ] || CREATED_LIST="$CREATED_LIST $1"; }
 
 rollback_partial() {
+	meridian_recover_previous
 	[ -n "$CREATED_LIST" ] || return 0
 	say "Снимаю то, что успел создать в этот запуск (чужое и прежнее не трогаю):"
 	for _f in $CREATED_LIST; do
@@ -2062,7 +2364,7 @@ na_signal_install() {
 	echo "[meridian][ПРЕРВАНО] Ctrl+C, TERM или обрыв сессии посреди установки." >&2
 	owrt_vernut_vse
 	rollback_partial
-	echo "[meridian] снято то, что успела создать эта попытка. Уже стоявшее не тронуто." >&2
+	echo "[meridian] Установка прервана. Проверьте состояние клиента и журнал установки." >&2
 	exit 130
 }
 trap na_signal_install INT TERM HUP
@@ -2085,7 +2387,7 @@ die() {
 	echo "[meridian] === УСТАНОВКА НЕ ЗАВЕРШЕНА ===" >&2
 	echo "[meridian] причина: $(vid "$1")" >&2
 	[ -z "${FAIL_WHY:-}" ] || printf '%s\n' "$FAIL_WHY" | sed 's/^/[meridian]   /' >&2
-	echo "[meridian] состояние роутера: вернул как было — половинной установки не осталось." >&2
+	echo "[meridian] Проверьте состояние клиента и журнал установки перед повторным запуском." >&2
 	if [ "${KLYUCH_OTKAZ:-0}" = 1 ]; then
 		echo "[meridian] что делать:" >&2
 		echo "[meridian]   1. возьмите верный ключ Премиум: он в боте @jincomputers_bot (раздел с ключами) или в письме после оплаты; вставляйте целиком;" >&2
@@ -2113,6 +2415,7 @@ na_vyhod_install() {
 	_nv_rc=$?
 	if [ "$_nv_rc" = 0 ] || [ "${INSTALL_ZAVERSHEN:-0}" = 1 ]; then exit "$_nv_rc"; fi
 	INSTALL_ZAVERSHEN=1
+	meridian_recover_previous
 	_nv_shag=$(vid "${POSLEDNIJ_SHAG:-до первого шага}")
 	echo "[meridian][ОШИБКА] установка оборвалась неожиданно (код $_nv_rc) на шаге: $_nv_shag" >> "$QWDTT_INSTALL_LOG" 2>/dev/null || true
 	zhurnal_na_flesh || true
@@ -2282,7 +2585,7 @@ fetch_to_target() {
 	DDIR=$(dirname "$DEST")
 	TMPF="$DDIR/.$(basename "$DEST").incoming"
 	mkdir -p "$DDIR" 2>/dev/null || true
-	if [ "$_PANEL_STRICT" = panel-manifest-required ]; then
+	if [ "$_PANEL_STRICT" = panel-manifest-required ] || [ "$_PANEL_STRICT" = client-pin-required ]; then
 		# Do not remove an unknown incoming or associated diagnostic file.
 		for _ps_file in "$TMPF" "$TMPF.err" "$TMPF.vstala" "$DDIR/.SHA256SUMS.$$" "$DDIR/.SHA256SUMS.$$.vstala"; do
 			[ ! -e "$_ps_file" ] && [ ! -L "$_ps_file" ] || { say "Панель: временный файл уже существует"; return 1; }
@@ -2349,7 +2652,16 @@ fetch_to_target() {
 			SZ=$( { wc -c < "$TMPF"; } 2>/dev/null | tr -d ' ')
 			[ -n "$SZ" ] || SZ=0
 			if [ "$SZ" -ge "$MINSIZE" ]; then
-				if [ "$_PANEL_STRICT" = panel-manifest-required ]; then
+				if [ "$_PANEL_STRICT" = client-pin-required ]; then
+					_client_want=$(meridian_client_pin "$SRCNAME") || return 1
+					_client_sum=$(sha256sum "$TMPF" 2>/dev/null) || _client_sum=""
+					if [ "${_client_sum%% *}" != "$_client_want" ] || [ -L "$TMPF" ] || [ ! -f "$TMPF" ]; then
+						rm -f "$TMPF" 2>/dev/null || true
+						say "Проверка клиента не прошла, пробую следующий источник"
+						continue
+					fi
+					FETCH_VERIFIED=1
+				elif [ "$_PANEL_STRICT" = panel-manifest-required ]; then
 					# Bind this ELF to the manifest from THIS same source. If
 					# absent or mismatched, discard it and try the next source.
 					_ps_sums="$DDIR/.SHA256SUMS.$$"; _ps_want=""; _ps_have=""
@@ -2453,6 +2765,16 @@ fetch_to_target() {
 		fi
 	fi
 
+	if [ "$_PANEL_STRICT" = client-pin-required ]; then
+		[ "$FETCH_VERIFIED" = 1 ] && chmod 755 "$TMPF" && \
+			meridian_checked_version "$TMPF" && \
+			meridian_standard_install_ok && _client_before=$(meridian_current_client) && \
+			[ "$_client_before" = "$MERIDIAN_BEFORE_CLIENT" ] && \
+			meridian_keep_previous && meridian_standard_install_ok && \
+			[ "$(meridian_current_client)" = "$MERIDIAN_BEFORE_CLIENT" ] || {
+				rm -f "$TMPF"; say "Клиент не запустился или файлы обновились параллельно. Замена отменена."; return 1;
+			}
+	fi
 	mv -f "$TMPF" "$DEST" || { rm -f "$TMPF"; say "Не подменить $DEST"; return 1; }
 	chmod +x "$DEST"
 	return 0
@@ -2565,7 +2887,7 @@ imya_fajla() {
 		qwdtt-init*) echo "автозапуск клиента" ;;
 		qwdtt-ctl|meridian-ctl) echo "meridian-ctl" ;;
 		qwdtt-probe*) echo "пробник" ;;
-		qwdtt-*) echo "клиент" ;;
+		qwdtt-*|meridian-4.3.29.3-*) echo "клиент" ;;
 		meridian-route*) echo "движок маршрутов" ;;
 		meridian-dns*|ustanovka-dns*) echo "сервер DNS" ;;
 		ustanovka-antidpi*|*antidpi*) echo "anti-DPI" ;;
@@ -3112,6 +3434,22 @@ dist_name() { # dist_name <база> -> база или база-openwrt
 }
 
 download_bin() {
+	if [ "$QWDTT_CHANNEL" = bin ]; then
+		FILE="meridian-4.3.29.3-$ARCH"
+		_client_pin=$(meridian_client_pin "$FILE") || die "Нет сборки для $ARCH"
+		if [ -z "${MERIDIAN_BEFORE_CLIENT:-}" ]; then meridian_client_preflight; fi
+		if [ "$MERIDIAN_BEFORE_CLIENT" != "$_client_pin" ]; then
+			note_created "$BIN_PATH"
+			fetch_to_target "$FILE" "$BIN_PATH" 1000000 elf client-pin-required || die "Не установить проверенный клиент $FILE"
+		fi
+		_client_now=$(meridian_current_client) || die "Файл клиента не удалось проверить."
+		[ "$_client_now" = "$_client_pin" ] && meridian_checked_version "$BIN_PATH" || die "Ошибка проверки установленного клиента."
+		meridian_release_previous
+		MERIDIAN_INSTALLED_CLIENT=4.3.29.3
+		etap "Клиент 4.3.29.3 проверен ($ARCH)"
+		note_client_ver_after_install
+		return 0
+	fi
 	FILE=$(dist_name "qwdtt-$ARCH")
 	SCRIPT_DIR=$(dirname "$0")
 	# ЛОКАЛЬНЫЙ ФАЙЛ БЕРЁТСЯ ТОЛЬКО ПО СУММЕ ИЗ РАЗДАЧИ.
@@ -3251,11 +3589,13 @@ set_conf_val() { # ключ значение
 # ответом.
 note_client_ver_after_install() {
 	[ -f "$CONF_FILE" ] || return 0
-	_ncv=""
-	for _ncvbase in $BASE_URLS; do
-		_ncv=$(dl - "$_ncvbase/$(verfile_klienta)" 2>/dev/null | head -c 30 | tr -d '\n\r')
-		[ -n "$_ncv" ] && break
-	done
+	_ncv="$MERIDIAN_INSTALLED_CLIENT"
+	if [ -z "$_ncv" ]; then
+		for _ncvbase in $BASE_URLS; do
+			_ncv=$(dl - "$_ncvbase/$(verfile_klienta)" 2>/dev/null | head -c 30 | tr -d '\n\r')
+			[ -n "$_ncv" ] && break
+		done
+	fi
 	_ncv_f=$(klient_versiya_fakt)
 	if [ -n "$_ncv_f" ]; then
 		[ "$_ncv_f" = "$_ncv" ] || [ -z "$_ncv" ] || say "версия в раздаче $_ncv, а установленный клиент называет $_ncv_f — пишу ту, что называет клиент"
@@ -3353,15 +3693,9 @@ meridian_vzyat_ssylki() {
     case "$PASSWORD" in ""|*[!A-Za-z0-9_-]*) return 1;; esac
     case "$DEVICE_ID" in ""|*[!A-Za-z0-9_-]*) return 1;; esac
     _rv_body="{\"key\":\"$PASSWORD\",\"device_id\":\"$DEVICE_ID\"}"
-    _rv_url="${MERIDIAN_RELAY_LINKS_URL:-https://cdn.jincomputers.win/v1/relay-links?format=text}"
-    case "$_rv_url" in https://*) ;; *) return 1;; esac
-    _rv_out=""
-    if command -v curl >/dev/null 2>&1; then
-        _rv_out=$(run_limited 20 curl -fsS --connect-timeout 5 --max-time 20 -H 'Content-Type: application/json' --data "$_rv_body" "$_rv_url" 2>/dev/null) || _rv_out=""
-    fi
-    if [ -z "$_rv_out" ]; then
-        _rv_out=$(run_limited 20 wget -qO- --header='Content-Type: application/json' --post-data="$_rv_body" "$_rv_url" 2>/dev/null) || return 1
-    fi
+    [ -n "${MERIDIAN_RELAY_LINKS_URL:-$MERIDIAN_API_BASE}" ] || return 1
+    _rv_url="${MERIDIAN_RELAY_LINKS_URL:-$MERIDIAN_API_BASE/v1/relay-links?format=text}"
+    _rv_out=$(meridian_api_request 20 "$_rv_url" "$_rv_body" 2>/dev/null) || return 1
     _rv_vk=$(printf '%s\n' "$_rv_out" | sed -n 's/^VK=//p')
     _rv_dion=$(printf '%s\n' "$_rv_out" | sed -n 's/^DION=//p')
     case "$_rv_vk,$_rv_dion" in *[!A-Za-z0-9_,-]*) return 1;; esac
@@ -3414,7 +3748,9 @@ setup_config() {
 	# «задано пустым». Разница видна на PEER: с `-` пустой VSHITO_PEER затёр бы
 	# боевое умолчание, и клиент получил бы конфиг без адреса сервера —
 	# установка «успешна», туннель не поднимается никогда.
-	PEER="${PEER:-${VSHITO_PEER:-62.76.231.231:56000}}"
+	_def_gateway=62.76.231.231:56000
+	if [ "$MERIDIAN_INSTALLED_CLIENT" = 4.3.29.3 ]; then _def_gateway=31.77.8.233:56000; fi
+	PEER="${PEER:-${VSHITO_PEER:-$_def_gateway}}"
 	PASSWORD="${PASSWORD:-${VSHITO_PASSWORD:-}}"
 	VK_HASHES="${VK_HASHES:-${VSHITO_VK_HASHES:-}}"
 	N="${N:-24}"; ANON_PATH="${ANON_PATH:-vkcalls}"
@@ -3576,11 +3912,13 @@ meridian_hw_id() {
 	# что кто-то стёр умолчание правкой, а не что человек забыл ответить.
 	[ -n "$PEER" ] || die "Не задан адрес сервера (PEER). В раздаваемом установщике он стоит умолчанием — значит правка стёрла его"
 	[ -n "$PASSWORD" ] || die "Не задан пароль туннеля"
-	CLIENT_VER=""
-	for cvbase in $BASE_URLS; do
-		CLIENT_VER=$(dl - "$cvbase/$(verfile_klienta)" 2>/dev/null | head -c 30 | tr -d '\n\r')
-		[ -n "$CLIENT_VER" ] && break
-	done
+	CLIENT_VER="$MERIDIAN_INSTALLED_CLIENT"
+	if [ -z "$CLIENT_VER" ]; then
+		for cvbase in $BASE_URLS; do
+			CLIENT_VER=$(dl - "$cvbase/$(verfile_klienta)" 2>/dev/null | head -c 30 | tr -d '\n\r')
+			[ -n "$CLIENT_VER" ] && break
+		done
+	fi
 	_cv_f=$(klient_versiya_fakt)
 	if [ -n "$_cv_f" ]; then
 		[ "$_cv_f" = "$CLIENT_VER" ] || [ -z "$CLIENT_VER" ] || say "версия в раздаче $CLIENT_VER, а установленный клиент называет $_cv_f — пишу ту, что называет клиент"
@@ -3623,11 +3961,6 @@ EOF
 	# ОТКУДА взялось каждое значение. Пароль и хеши не печатаем — только источник.
 	say "  адрес сервера: $PEER ($_ist_peer)"
 	say "  пароль:        задан ($_ist_pass)"
-	if [ -n "$VK_HASHES" ]; then
-		say "  хеши VK:       $(echo "$VK_HASHES" | tr ',' '\n' | grep -c . ) шт. ($_ist_vk)"
-	else
-		etap "Ссылки VK не заданы: клиент работает прямым путём. Ссылки VK нужны для резервного пути, добавьте их в веб-панели (раздел «Транспорт»)."
-	fi
 }
 
 # is_openwrt_procd — procd-система (OpenWRT/LEDE)?
@@ -3887,7 +4220,7 @@ dochernij() {
 	_dc_t="$1.vyvod"
 	sh "$1" > "$_dc_t" 2>&1 && _dc_rc=0 || _dc_rc=$?
 	vid_potok < "$_dc_t" >> "$QWDTT_INSTALL_LOG" 2>/dev/null; rm -f "$_dc_t"
-	[ "$_dc_rc" = 0 ] && { echo "[meridian]   готово"; return 0; }
+	[ "$_dc_rc" = 0 ] && { echo "[meridian]   Этап завершён. Установка продолжается…"; return 0; }
 	echo "[meridian]   не встал (код $_dc_rc), последние строки:"
 	tail -n +"$((_dc_n + 1))" "$QWDTT_INSTALL_LOG" 2>/dev/null | tail -n 12 | sed 's/^/    /'
 	return "$_dc_rc"
@@ -5627,6 +5960,7 @@ meridian_watchdog_present() {
 trap na_vyhod_install EXIT
 say "=== Установка meridian ==="
 detect_arch
+meridian_client_preflight
 check_env
 dnsup_zapomnit
 etap "Установка Meridian: $PLATFORM, $ARCH"
@@ -5890,8 +6224,7 @@ dnsup_zamer "перед итогом"
 dnsup_pochinit
 # подключение «Meridian» в прошивке создаётся в фоне и может изменить DNS позже — проверяем ещё раз через минуту и через три
 ( ( sleep 60; dnsup_zamer "через 60 с после установки"; dnsup_pochinit; sleep 120; dnsup_zamer "через 3 мин после установки"; dnsup_pochinit ) >/dev/null 2>&1 & ) 2>/dev/null
-say "Готово. Управление: meridian-ctl {start|stop|restart|status|log}"
-etap "Готово."
+say "Управление: meridian-ctl {start|stop|restart|status|log}"
 say "Логи: $LOG_FILE"
 
 # ПОВТОР АДРЕСА ПАНЕЛИ — САМЫМ ПОСЛЕДНИМ (рамка в install_web уезжает за экран: дальше идут DNS и opkg).
@@ -5903,14 +6236,17 @@ panel_itog
 zhurnal_na_flesh
 etap "Журнал установки (пришлите его, если что-то не заработало): $QWDTT_INSTALL_LOG"
 
+etap "Завершаю установку. Проверяю дополнительный компонент VK Teams…"
 # The standard installation is now complete. Leave its files in place even if
 # the independent one-slot operation fails or is interrupted.
 INSTALL_ZAVERSHEN=1
 CREATED_LIST=""
 OWRT_UNDO=""
 trap - INT TERM HUP
-if teams_one_slot_gate; then
-    say "VK Teams: операция комплекта завершена; подключение требуется подтвердить отдельно"
+if teams_one_slot_gate >/dev/null 2>&1; then
+    QWDTT_VERBOSE=1 say "Компонент VK Teams установлен. Подключение нужно проверить отдельно."
 else
-    say "VK Teams пока не подтверждён; стандартная установка сохранена"
+    say "Код завершения дополнительного этапа VK Teams — $?"
+    QWDTT_VERBOSE=1 say "Необязательный этап VK Teams не пройден, стандартная установка сохранена."
 fi
+QWDTT_VERBOSE=1 say "Готово. Установка Meridian завершена."
