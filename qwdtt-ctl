@@ -1249,27 +1249,95 @@ transport_perezapusk() {
 # Безопасность: ключ уходит в curl через stdin (-K -), не в аргументы (их видно в ps); пин ключа сертификата для адресов :21947;
 # отказный/пустой ответ — ничего не меняем; не чаще раза в 10 минут (--force снимает); замок; после смены ждём «Авторизован» от клиента,
 # иначе возвращаем прежние PEER/RAW_PEER/TRANSPORT и перезапускаем.
-PEER_APIS="${QWDTT_PEER_APIS:-https://jinelectronics.ru:21947 https://138.249.246.89:21947 https://cdn.jincomputers.win}"
+PEER_APIS="${QWDTT_PEER_APIS:-https://cdn.jincomputers.win https://api-ru.meridianvpn.org https://api-fr.meridianvpn.org}"
 PEER_API_PIN="${QWDTT_PEER_PIN:-sha256//bYxJBY7Uhz34CkyyssvHci+ihjsypwu//acXo1fsIbw=}"
 PEER_STAMP="${QWDTT_PEER_STAMP:-/opt/var/run/qwdtt-peer-refresh.stamp}"
 PEER_LOCK="${QWDTT_PEER_LOCK:-${RUNTMP:-/tmp/qwdtt-run}/peer-refresh.lock}"
 PEER_MIN="${QWDTT_PEER_MIN:-600}"
 PEER_AUTH_WAIT="${QWDTT_PEER_AUTH_WAIT:-45}"
 peer_say() { echo "$*"; echo "$(date): [peer] $*" >> "$LOG" 2>/dev/null; }
-peer_get() { # $1 — база API; тело ответа в stdout, код 0 только при HTTP 200
-	command -v curl >/dev/null 2>&1 || return 3
-	_pg_pin=""; case "$1" in *:21947) _pg_pin="--pinnedpubkey $PEER_API_PIN" ;; esac
-	_pg_out=$(printf 'url = "%s/v1/params?key=%s&transports=tcp,tls"\n' "$1" "$PASSWORD" | \
-		curl -sS -m 15 $_pg_pin -H "X-Meridian-Platform: router" -H "X-Meridian-Version: router-ctl" -w '\n%{http_code}' -K - 2>/dev/null) || return 1
-	[ "$(printf '%s\n' "$_pg_out" | tail -n 1)" = 200 ] || return 1
+peer_answer() {
+	LC_ALL=C awk -v op="$1" '
+	function token(    t) {
+		sub(/^[[:space:]]+/, "", s)
+		if (!match(s, /^("([^"\\[:cntrl:]]|\\.)*"|-?(0|[1-9][0-9]*)(\.[0-9]+)?([Ee][+-]?[0-9]+)?|true|false|null|[][{}:,])/)) exit 1
+		t=substr(s,1,RLENGTH); s=substr(s,RLENGTH+1); return t
+	}
+	function value(t,d,path,    x,k,last,i,child) {
+		if (d>12 || t=="]" || t=="}" || t==":" || t==",") exit 1
+		if (t!="{" && t!="[") return
+		last=(t=="{" ? "}" : "]")
+		x=token()
+		if (x==last) return
+		while (1) {
+			child=""
+			if (t=="{") {
+				if (substr(x,1,1)!="\"" || token()!=":") exit 1
+				k=substr(x,2,length(x)-2)
+				x=token()
+				if (d==1) {
+					if (k in field || index(k,"\\")) exit 1
+					field[k]=x
+					if (k=="entries" && x=="[") child="entries"
+				} else if (path=="first" && k=="host") {
+					if (host!="") exit 1
+					host=x
+				}
+			} else if (path=="entries" && ++i==1 && x=="{") child="first"
+			value(x,d+1,child)
+			x=token()
+			if (x==last) return
+			if (x!=",") exit 1
+			x=token()
+		}
+	}
+	{ s=s $0 "\n"; if (length(s)>32768) exit 1 }
+	END {
+		if (token()!="{") exit 1
+		value("{",1,"")
+		if (s !~ /^[[:space:]]*$/ || field["status"]!="\"answered\"") exit 1
+		if (("stale" in field) && field["stale"]!="false") exit 1
+		if (field["contract"]!="\"v1\"") exit 1
+		if (op=="health") exit 0
+		if (("routing_scope" in field) && field["routing_scope"]!="\"ordinary\"") exit 1
+		if (host !~ /^"[a-zA-Z0-9][a-zA-Z0-9.-]*"$/ || length(host)>255) exit 1
+		print substr(host,2,length(host)-2)
+	}'
+}
+
+# Проверка доступности без ключа. После начала /params неизвестный
+# результат и отказ завершают этот запуск без повторной выдачи.
+peer_http() (
+	case "$1" in https://*) ;; *) exit 1 ;; esac
+	case "${1#https://}" in ""|*[!A-Za-z0-9.:-]*) exit 1 ;; esac
+	_pg_base=$1
+	case "$2" in
+		health) _pg_url="$_pg_base/v1/health"; _pg_timeout=4 ;;
+		params)
+			case "$PASSWORD" in ""|*[!a-zA-Z0-9_-]*) exit 1 ;; esac
+			[ "${#PASSWORD}" -le 256 ] || exit 1
+			_pg_url="$_pg_base/v1/params?key=$PASSWORD&transports=tcp,tls"
+			_pg_timeout=15 ;;
+		*) exit 1 ;;
+	esac
+	set --
+	case "$_pg_base" in *:21947) set -- --pinnedpubkey "$PEER_API_PIN" ;; esac
+	_pg_out=$(printf 'url = "%s"\n' "$_pg_url" | \
+		curl -q -gsS --proto '=https' --retry 0 --max-redirs 0 --max-filesize 32768 -m "$_pg_timeout" "$@" \
+		-H "X-Meridian-Platform: router" -H "X-Meridian-Version: router-ctl" -w '\n%{http_code}' -K - 2>/dev/null) || exit 1
+	[ "$(printf '%s\n' "$_pg_out" | tail -n 1)" = 200 ] || exit 1
 	printf '%s\n' "$_pg_out" | sed '$d'
-}
-peer_vhod() { # JSON на stdin → host первой записи entries (пусто, если ответ не «answered» или записей нет)
-	_pv=$(tr -d '\n\r')
-	printf '%s' "$_pv" | grep -q '"status"[[:space:]]*:[[:space:]]*"answered"' || return 1
-	printf '%s' "$_pv" | grep -q '"entries"[[:space:]]*:[[:space:]]*\[[[:space:]]*{' || return 1
-	printf '%s' "$_pv" | sed 's/.*"entries"[[:space:]]*:[[:space:]]*\[//' | awk -F'"host"' 'NF > 1 {print $2; exit}' | sed -n 's/^[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
-}
+)
+peer_origin() (
+	set -f
+	for _pb in $PEER_APIS; do
+		_pg_health=$(peer_http "$_pb" health) || continue
+		printf '%s\n' "$_pg_health" | peer_answer health || continue
+		printf '%s\n' "$_pb"
+		exit 0
+	done
+	exit 1
+)
 peer_n_auth() { _pn=$(grep -c "Авторизован: assigned_ip" "$LOG" 2>/dev/null); echo "${_pn:-0}"; }
 peer_vernut() { # прежние значения обратно, перезапуск
 	set_conf PEER "$_pr_old_peer" >/dev/null 2>&1
@@ -1294,11 +1362,9 @@ peer_cmd() {
 	fi
 	[ "$_pr_dry" = 1 ] || echo "$_pr_now" > "$PEER_STAMP" 2>/dev/null
 	_pr_host=""
-	for _pb in $PEER_APIS; do
-		_pr_body=$(peer_get "$_pb") || continue
-		_pr_host=$(printf '%s' "$_pr_body" | peer_vhod) && [ -n "$_pr_host" ] && break
-		_pr_host=""
-	done
+	if _pb=$(peer_origin) && _pr_body=$(peer_http "$_pb" params); then
+		_pr_host=$(printf '%s\n' "$_pr_body" | peer_answer params) || _pr_host=""
+	fi
 	[ -n "$_pr_host" ] || { peer_say "API не дал вход (нет ответа или отказ) — адрес входа не меняю"; return 1; }
 	case "$_pr_host" in ''|*[!A-Za-z0-9.-]*|-*|.*) peer_say "API прислал странный адрес входа — не меняю"; return 1 ;; esac
 	[ "${#_pr_host}" -le 253 ] || { peer_say "API прислал слишком длинный адрес входа — не меняю"; return 1; }
