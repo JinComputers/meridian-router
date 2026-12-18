@@ -1669,12 +1669,14 @@ klyuch_pole() { # klyuch_pole ИМЯ — строковое поле ответ�
 klyuch_proverit() {
 	KLYUCH_OTVET=""; KLYUCH_POCHEMU=""
 	# Ключ, вставленный из письма или бота, часто приезжает с пробелом или переводом строки по краям.
-	PASSWORD=$(printf '%s' "$PASSWORD" | tr -d ' \t\r\n' || true)
+	if ! PASSWORD=$(printf '%s' "$PASSWORD" | LC_ALL=C sed 's/^[[:space:]]*//;s/[[:space:]]*$//'); then
+		KLYUCH_POCHEMU="не удалось прочитать ключ"; return 1
+	fi
 	case "$PASSWORD" in
 		"") KLYUCH_POCHEMU="ключ не введён"; return 1 ;;
-		*[!A-Za-z0-9_-]*)
-			etap "Ключ не проверен: в нём есть знаки, которых в ключах Meridian не бывает. Продолжаю; панель проверит ключ после запуска."
-			return 0 ;;
+		*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]*)
+			KLYUCH_POCHEMU="в ключе есть недопустимые символы. Вставьте только ключ целиком без кавычек и пробелов внутри"
+			return 1 ;;
 	esac
 	if meridian_api_select; then
 		_kq="$KLYUCH_URL?key=$PASSWORD"
@@ -3918,7 +3920,7 @@ meridian_hw_id() {
 			die "Пароль не задан, а спросить некого"
 		fi
 	fi
-	if [ -z "$PASSWORD" ]; then printf "Ключ (пароль туннеля): "; read PASSWORD || PASSWORD=""; fi
+	if [ -z "$PASSWORD" ]; then printf "Ключ (пароль туннеля): "; IFS= read -r PASSWORD || PASSWORD=""; fi
 	# Проверка ключа ДО записи конфига (17.10.2026). Негодный — с терминалом даём ввести заново (всего 3 попытки),
 	# без терминала — отказ: die снимает созданное в этот запуск, прежний конфиг не тронут.
 	_kp=1
@@ -3930,7 +3932,7 @@ meridian_hw_id() {
 		fi
 		_kp=$((_kp + 1))
 		printf "Введите ключ ещё раз (попытка %s из 3): " "$_kp"
-		read PASSWORD || PASSWORD=""
+		IFS= read -r PASSWORD || PASSWORD=""
 		_ist_pass="спрошен у человека"
 	done
 	# Дополняем пустой список и сохраняем ручные настройки.
