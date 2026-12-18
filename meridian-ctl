@@ -1251,6 +1251,9 @@ transport_perezapusk() {
 # отказный/пустой ответ — ничего не меняем; не чаще раза в 10 минут (--force снимает); замок; после смены ждём «Авторизован» от клиента,
 # иначе возвращаем прежние PEER/RAW_PEER и перезапускаем.
 PEER_APIS="${QWDTT_PEER_APIS:-https://cdn.jincomputers.win https://api-ru.meridianvpn.org https://api-fr.meridianvpn.org}"
+# Встроенный подписанный каталог catalog-v1.json (sequence=1, kid=catalog-signing-key-1) —
+# резервный список входов при недоступности внешнего API /v1/params.
+CATALOG_V1_HOSTS="${QWDTT_CATALOG_HOSTS:-62.76.231.231 31.76.11.41 193.47.42.65 138.124.78.252}"
 PEER_API_PIN="${QWDTT_PEER_PIN:-sha256//bYxJBY7Uhz34CkyyssvHci+ihjsypwu//acXo1fsIbw=}"
 PEER_STAMP="${QWDTT_PEER_STAMP:-/opt/var/run/qwdtt-peer-refresh.stamp}"
 PEER_LOCK="${QWDTT_PEER_LOCK:-${RUNTMP:-/tmp/qwdtt-run}/peer-refresh.lock}"
@@ -1364,6 +1367,10 @@ peer_cmd() {
 	_pr_host=""
 	if _pb=$(peer_origin) && _pr_body=$(peer_http "$_pb" params); then
 		_pr_host=$(printf '%s\n' "$_pr_body" | peer_answer params) || _pr_host=""
+	fi
+	if [ -z "$_pr_host" ] && [ -n "${CATALOG_V1_HOSTS:-}" ]; then
+		_pr_host=$(set -- $CATALOG_V1_HOSTS; echo "${1:-}")
+		[ -n "$_pr_host" ] && peer_say "API недоступен — использую встроенный catalog-v1.json ($_pr_host)"
 	fi
 	[ -n "$_pr_host" ] || { peer_say "API не дал вход (нет ответа или отказ) — адрес входа не меняю"; return 1; }
 	case "$_pr_host" in ''|*[!A-Za-z0-9.-]*|-*|.*) peer_say "API прислал странный адрес входа — не меняю"; return 1 ;; esac
