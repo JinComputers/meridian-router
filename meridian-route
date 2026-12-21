@@ -4979,17 +4979,22 @@ meridian_route_cronline() (
 	case "$1" in
 		/opt/etc/*)
 			if [ -x "$4" ] && meridian_route_cron_managed "$3"; then
-				printf '%s\n' "* * * * * PATH=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin /opt/bin/sh $2 ensure >/dev/null 2>&1 # $CRONMARK"
+				printf '%s\n' "*/10 * * * * PATH=/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin:/usr/bin:/usr/sbin:/bin:/sbin /opt/bin/sh $2 ensure >/dev/null 2>&1 # $CRONMARK"
 				return 0
 			fi
 			;;
 	esac
-	printf '%s\n' "* * * * * $2 ensure >/dev/null 2>&1 # $CRONMARK"
+	printf '%s\n' "*/10 * * * * $2 ensure >/dev/null 2>&1 # $CRONMARK"
 )
 cron_install() {
 	mkdir_for "$CRONFILE"
 	[ -f "$CRONFILE" ] || : > "$CRONFILE" 2>/dev/null
-	if ! grep -qF "$CRONMARK" "$CRONFILE" 2>/dev/null; then
+	if grep -qF "$CRONMARK" "$CRONFILE" 2>/dev/null; then
+		if grep -F "$CRONMARK" "$CRONFILE" 2>/dev/null | grep -q '^\* \* \* \* \* '; then
+			TMP="$CRONFILE.tmp.$$"
+			sed "\|$CRONMARK|s|^\* \* \* \* \* |*/10 * * * * |" "$CRONFILE" > "$TMP" 2>/dev/null && mv -f "$TMP" "$CRONFILE" 2>/dev/null || { rm -f "$TMP" 2>/dev/null; return 1; }
+		fi
+	else
 		_cronline=$(meridian_route_cronline "$CRONFILE" "$SELF" "$CRONFILE" /opt/bin/sh) || return 1
 		printf '%s\n' "$_cronline" >> "$CRONFILE" 2>/dev/null || return 1
 	fi
@@ -5473,7 +5478,9 @@ cmd_ensure() {
 			say "ensure: крючок поставить НЕ УДАЛОСЬ (причина выше)"
 		fi
 	fi
-	grep -qF "$CRONMARK" "$CRONFILE" 2>/dev/null || { cron_install && WHAT="$WHAT периодика;"; }
+	if ! grep -qF "$CRONMARK" "$CRONFILE" 2>/dev/null || grep -F "$CRONMARK" "$CRONFILE" 2>/dev/null | grep -q '^\* \* \* \* \* '; then
+		cron_install && WHAT="$WHAT периодика;"
+	fi
 	if iface_exists; then
 		if [ -f "$BLOCKEDMARK" ]; then
 			rm -f "$BLOCKEDMARK" 2>/dev/null
