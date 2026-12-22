@@ -955,6 +955,11 @@ ot_rci() {
 	if command -v timeout >/dev/null 2>&1; then timeout 5 wget -qO- "$OT_RCI" 2>/dev/null
 	else wget -qO- "$OT_RCI" 2>/dev/null; fi
 }
+ot_rci_all() {
+	_ora_u="${OT_RCI%/OpkgTun0}"
+	if command -v timeout >/dev/null 2>&1; then timeout 5 wget -qO- "$_ora_u" 2>/dev/null
+	else wget -qO- "$_ora_u" 2>/dev/null; fi
+}
 # Поле верхнего уровня ответа RCI (отступ ровно в два пробела — вложенные поля глубже).
 ot_pole() { printf '%s\n' "$1" | sed -n 's/^  "'"$2"'": "\([^"]*\)".*$/\1/p' | head -n 1; }
 ot_tun_ip() { ip -4 -o addr show dev "$OT_DEV" 2>/dev/null | awk '{split($4, a, "/"); print a[1]; exit}'; }
@@ -981,11 +986,30 @@ ot_cmd() {
 # провайдер стоит на ~50000 и наши 1000 безопасны; у клиента 5a7581c1 провайдер на 700, и наши 1000 увели ВЕСЬ IPv4 в туннель
 # (default via 10.77.77.1 dev opkgtun0): русские сайты не открывались, скорость падала. Движок основную таблицу не трогает.
 # Поэтому приоритет подключения Meridian считаем от чужих: min(чужие ip global) − 100, но не больше 1000 и не меньше 1.
-ot_prio_drugih() { # минимальный `ip global` среди подключений, кроме нашего; пусто — других с ip global нет
-	ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} /^[ \t]+ip global [0-9]+/{ if (i != me) { n=$3+0; if (min == "" || n < min) min=n } } END{ if (min != "") print min }'
+ot_prio_drugih() { # минимальный `ip global` среди подключений, кроме нашего (running-config + RCI show/interface)
+	{
+		ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} /^[ \t]+ip global [0-9]+/{ if (i != me) print $3+0 }'
+		ot_rci_all | awk -v me="$OT_ID" '
+			/^  "[^"]+": \{/{
+				if (id != "" && id != me && g == 1 && pr > 0) print pr
+				id=$1; gsub(/^"|"[:,{]*$/, "", id); g=0; pr=0
+			}
+			/^    "global": true/{ g=1 }
+			/^    "priority": [0-9]+/{ v=$2; gsub(/[^0-9]/, "", v); pr=v+0 }
+			END{ if (id != "" && id != me && g == 1 && pr > 0) print pr }
+		'
+	} | awk 'NF && $1 ~ /^[0-9]+$/ && $1+0 > 0 { n=$1+0; if (min == "" || n < min) min=n } END{ if (min != "") print min }'
 }
-ot_prio_tekuschij() { # приоритет нашего подключения сейчас (пусто — не задан/нет подключения)
+ot_prio_tekuschij() { # приоритет нашего подключения сейчас (пусто — не задан / no ip global)
 	ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}'
+}
+ot_policy_ispolzuet() { # используется ли OpkgTun0 в пользовательской ip policy (permit global OpkgTun0)
+	ot_ndmc "show running-config" | awk -v me="$OT_ID" '
+		/^ip policy /{ p=1; next }
+		/^[^ \t!]/{ p=0 }
+		p && /^[ \t]+permit global / && $3 == me { found=1 }
+		END{ exit(found ? 0 : 1) }
+	'
 }
 ot_prio_celevoj() { # нужный приоритет; 1000, если чужих нет или прочитать не вышло (прежнее поведение)
 	_pc_p=$(ot_prio_drugih)
@@ -994,25 +1018,69 @@ ot_prio_celevoj() { # нужный приоритет; 1000, если чужих
 	echo "$_pc_t"
 }
 ot_default_na_tun() { ip route show default 2>/dev/null | grep -q "dev $OT_DEV"; } # основной выход ведёт в наш туннель
-ot_prio_proverka() { # понизить приоритет, если он выше нужного; убедиться, что основной выход ушёл из туннеля, иначе вернуть
+ot_wait_default_left() {
+	_wdl_max="${1:-6}"; _wdl_i=0
+	while ot_default_na_tun && [ "$_wdl_i" -lt "$_wdl_max" ]; do _wdl_i=$((_wdl_i + 1)); sleep 1; done
+	! ot_default_na_tun
+}
+ot_prio_proverka() { # убрать основной выход из туннеля: понизить ip global -> 1 -> no ip global (если не в ip policy); на высокий не откатывать
 	_pp_t=$(ot_prio_celevoj); _pp_c=$(ot_prio_tekuschij)
-	case "$_pp_c" in ''|*[!0-9]*) return 0 ;; esac
-	if [ "$_pp_c" -le "$_pp_t" ]; then
-		ot_default_na_tun && ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV, хотя приоритет $_pp_c не выше нужного ($_pp_t) — причина не в приоритете; пришлите: ip route show default; ndmc -c \"show running-config\""
-		return 0
-	fi
 	_pp_na=0; ot_default_na_tun && _pp_na=1
-	ot_say "приоритет $OT_ID $_pp_c выше нужного ($_pp_t): у провайдерского подключения он ниже или близок, и прошивка может сделать туннель основным выходом — понижаю до $_pp_t"
-	ot_cmd "interface $OT_ID ip global $_pp_t" || { ot_say "не удалось понизить приоритет — оставил $_pp_c"; return 0; }
-	_pp_k=0
-	while [ "$_pp_na" = 1 ] && ot_default_na_tun && [ "$_pp_k" -lt 10 ]; do _pp_k=$((_pp_k + 1)); sleep 1; done
-	if [ "$_pp_na" = 1 ] && ot_default_na_tun; then
-		ot_cmd "interface $OT_ID ip global $_pp_c"
-		ot_say "ОТКАТ: после понижения до $_pp_t основной выход всё равно ведёт на $OT_DEV — вернул $_pp_c; причина не в приоритете"
+	case "$_pp_c" in
+		''|*[!0-9]*)
+			[ "$_pp_na" = 1 ] && ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+			return 0
+			;;
+	esac
+	# Основной выход сейчас у провайдера — просто превентивно понижаем, если наш приоритет слишком высок.
+	if [ "$_pp_na" = 0 ]; then
+		[ "$_pp_c" -le "$_pp_t" ] && return 0
+		ot_say "приоритет $OT_ID $_pp_c выше нужного ($_pp_t): превентивно понижаю до $_pp_t, чтобы прошивка не сделала туннель основным выходом"
+		ot_cmd "interface $OT_ID ip global $_pp_t" || { ot_say "не удалось понизить приоритет — оставил $_pp_c"; return 0; }
+		[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+		ot_say "ГОТОВО: приоритет $OT_ID понижен до $_pp_t, основной выход остаётся у провайдера"
 		return 0
 	fi
-	[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
-	ot_say "ГОТОВО: приоритет $OT_ID понижен до $_pp_t, основной выход остаётся у провайдера"
+	# Основной выход ведёт на opkgtun0 (туннельная петля, часто при модеме + БС/Ping Check).
+	# Шаг 1: понизить до целевого (_pp_t), если текущий выше.
+	_pp_cur="$_pp_c"
+	if [ "$_pp_cur" -gt "$_pp_t" ]; then
+		ot_say "приоритет $OT_ID $_pp_cur выше нужного ($_pp_t): основной выход ведёт в туннель — понижаю до $_pp_t"
+		if ot_cmd "interface $OT_ID ip global $_pp_t"; then
+			_pp_cur="$_pp_t"
+			if ot_wait_default_left 6; then
+				[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+				ot_say "ГОТОВО: приоритет $OT_ID понижен до $_pp_t, основной выход вернулся к провайдеру"
+				return 0
+			fi
+		fi
+	fi
+	# Шаг 2: понизить до минимума (1), если ещё не 1.
+	if [ "$_pp_cur" -gt 1 ]; then
+		ot_say "основной выход всё ещё ведёт на $OT_DEV (приоритет $_pp_cur) — пробую минимальный приоритет 1"
+		if ot_cmd "interface $OT_ID ip global 1"; then
+			_pp_cur=1
+			if ot_wait_default_left 6; then
+				[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+				ot_say "ГОТОВО: приоритет $OT_ID понижен до 1, основной выход вернулся к провайдеру"
+				return 0
+			fi
+		fi
+	fi
+	# Шаг 3: даже при ip global 1 прошивка держит default на opkgtun0 (например Ping Check модема упал под БС).
+	# Если OpkgTun0 не используется в пользовательской ip policy — снимаем ip global целиком (разрывает петлю навсегда).
+	if ! ot_policy_ispolzuet; then
+		ot_say "основной выход остаётся на $OT_DEV даже при приоритете $_pp_cur (политики ip policy его не используют) — отключаю ip global на $OT_ID, чтобы исключить петлю"
+		if ot_cmd "interface $OT_ID no ip global"; then
+			ot_wait_default_left 8 || true
+			[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+			ot_say "ГОТОВО: ip global на $OT_ID отключён (основной выход возвращён провайдеру; маршруты Meridian работают штатно)"
+			return 0
+		fi
+	fi
+	# Пользовательская политика использует OpkgTun0 — на высокий $_pp_c НЕ откатываем, оставляем на минимальном $_pp_cur.
+	[ "$_pp_cur" != "$_pp_c" ] && { [ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"; }
+	ot_say "ВНИМАНИЕ: приоритет $OT_ID оставлен на $_pp_cur (используется в ip policy), но default всё ещё на $OT_DEV — отключите Ping Check на модеме/провайдере или проверьте Приоритеты подключений"
 	return 0
 }
 
@@ -1179,7 +1247,11 @@ opkgtun() {
 		ot_gotovo "$_ot_r" || _ot_ok=0
 	fi
 	if [ "$_ot_ok" = 1 ]; then
-		[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+		if ot_default_na_tun; then
+			ot_prio_proverka
+		else
+			[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+		fi
 		ot_say "ГОТОВО: подключение $OT_ID поднято (link=up, connected=yes), настройки сохранены"
 		return 0
 	fi

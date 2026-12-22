@@ -1469,13 +1469,18 @@ OPKGTUN_PRIO_STAMP="${OPKGTUN_PRIO_STAMP:-/opt/var/run/qwdtt-prio.stamp}"
 opkgtun_prioritet() {
 	[ "${RAW_TUN:-}" = "opkgtun0" ] || return 0
 	ip route show default 2>/dev/null | grep -q "dev opkgtun0" || return 0
-	[ -f /opt/bin/qwdtt-ctl ] || return 0
+	_op_ctl=""
+	if [ -f /opt/bin/meridian-ctl ]; then _op_ctl=/opt/bin/meridian-ctl
+	elif [ -f /opt/bin/qwdtt-ctl ]; then _op_ctl=/opt/bin/qwdtt-ctl
+	else return 0; fi
 	_op_now=$(date +%s); _op_last=$(cat "$OPKGTUN_PRIO_STAMP" 2>/dev/null)
 	case "$_op_last" in ''|*[!0-9]*) _op_last=0 ;; esac
-	[ $((_op_now - _op_last)) -ge 1800 ] || return 0
+	if [ "${1:-}" != "now" ]; then
+		[ $((_op_now - _op_last)) -ge 300 ] || return 0
+	fi
 	echo "$_op_now" > "$OPKGTUN_PRIO_STAMP" 2>/dev/null
 	echo "$(date): [watchdog] основной выход роутера ведёт в туннель — проверяю приоритет подключения «Meridian» (meridian-ctl opkgtun prioritet)" >> "$LOG"
-	( sh /opt/bin/qwdtt-ctl opkgtun prioritet >/dev/null 2>&1 & ) 2>/dev/null
+	( sh "$_op_ctl" opkgtun prioritet >/dev/null 2>&1 & ) 2>/dev/null
 	return 0
 }
 
