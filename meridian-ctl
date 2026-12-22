@@ -659,14 +659,47 @@ fi
 # Своей копии «как определить архитектуру», «чем качать» и «как безопасно
 # положить файл» здесь НЕТ намеренно. Всё это живёт в установщике, и repair его
 # ПОДКЛЮЧАЕТ: две копии одной логики разойдутся, и разойдутся молча.
-REPAIR_BASE="${QWDTT_REPAIR_BASE:-http://138.124.78.252:8080/bin}"
+REPAIR_BASE="${QWDTT_REPAIR_BASE:-}"
+
+# repair_bases — источники для скачивания install.sh в repair().
+# 5.91: под белыми списками сначала пробуем шлюз ВНУТРИ поднятого туннеля
+# (10.77.77.1 для обычного/DION, 10.78.77.1 для VK Teams), затем RU-зеркало,
+# GitHub и Париж. Явный QWDTT_REPAIR_BASE переопределяет список целиком.
+repair_local_ipv4() {
+	if command -v ip >/dev/null 2>&1; then
+		ip -4 addr show 2>/dev/null | awk '/inet / { sub(/\/.*/, "", $2); print $2 }'
+	elif command -v ifconfig >/dev/null 2>&1; then
+		ifconfig 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p; s/.*inet \([0-9.]*\) .*/\1/p'
+	fi
+}
+repair_bases() {
+	if [ -n "${QWDTT_REPAIR_BASE:-}" ]; then
+		echo "$QWDTT_REPAIR_BASE"
+		return 0
+	fi
+	_rb=""
+	_ips=$(repair_local_ipv4 2>/dev/null || true)
+	if printf '%s\n' "$_ips" | grep -q '^10\.77\.'; then
+		_rb="${_rb:+$_rb }http://10.77.77.1:8080/bin"
+	fi
+	if printf '%s\n' "$_ips" | grep -q '^10\.78\.'; then
+		_rb="${_rb:+$_rb }http://10.78.77.1:8080/bin"
+	fi
+	if [ -n "${QWDTT_MIRROR_URL:-}" ]; then
+		_rb="${_rb:+$_rb }${QWDTT_MIRROR_URL%/}"
+	fi
+	_gh_br="entware"
+	if [ ! -d /opt/etc/init.d ] && [ -f /etc/openwrt_release ]; then _gh_br="openwrt"; fi
+	_rb="${_rb:+$_rb }http://45.10.247.23/bin https://raw.githubusercontent.com/JinComputers/meridian-router/$_gh_br http://138.124.78.252:8080/bin"
+	echo "$_rb"
+}
 
 # bootstrap_get — принести один файл ДО того, как у нас есть выбранный загрузчик.
 # Формы перебираются, потому что `wget -T` на части прошивок не ругается, а
 # падает по сигналу (та самая авария).
 bootstrap_get() { # bootstrap_get КУДА АДРЕС
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --connect-timeout 5 -o "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
+		curl -fsSL --connect-timeout 4 --max-time 25 -o "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
 	fi
 	if command -v wget >/dev/null 2>&1; then
 		wget -q -O "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
@@ -696,14 +729,27 @@ repair() {
 	# QWDTT_REPAIR_INSTALLER — полный адрес установщика. Нужен, пока новая версия
 	# ещё не опубликована: доустановка обязана уметь работать с кандидатом, иначе
 	# проверить её на живом роутере до публикации невозможно.
-	INS_URL="${QWDTT_REPAIR_INSTALLER:-$REPAIR_BASE/install.sh}"
-	echo "Беру установщик (в нём определение архитектуры и безопасное скачивание): $INS_URL"
-	if ! bootstrap_get "$INS" "$INS_URL"; then
-		echo "Не скачать установщик с $INS_URL — проверь связь:" >&2
-		echo "  wget -q -O /tmp/проба $REPAIR_BASE/VERSION_CLIENT; echo код=\$?" >&2
+	_got_ins=0
+	if [ -n "${QWDTT_REPAIR_INSTALLER:-}" ]; then
+		INS_URL="$QWDTT_REPAIR_INSTALLER"
+		echo "Беру установщик (в нём определение архитектуры и безопасное скачивание): $INS_URL"
+		if bootstrap_get "$INS" "$INS_URL" && head -1 "$INS" | grep -q '^#!'; then _got_ins=1; fi
+	else
+		for _rb in $(repair_bases); do
+			INS_URL="$_rb/install.sh"
+			echo "Беру установщик: $INS_URL"
+			if bootstrap_get "$INS" "$INS_URL" && head -1 "$INS" | grep -q '^#!'; then
+				REPAIR_BASE="$_rb"
+				_got_ins=1
+				break
+			fi
+			rm -f "$INS" 2>/dev/null || true
+		done
+	fi
+	if [ "$_got_ins" != 1 ]; then
+		echo "Не скачать установщик ни с одного источника ($(repair_bases)) — проверь связь или подними туннель." >&2
 		return 1
 	fi
-	head -1 "$INS" | grep -q '^#!' || { echo "install.sh пришёл не тот (нет шебанга)" >&2; return 1; }
 
 	# Подключаем и СРАЗУ снимаем set -e: установщик включает его для себя, а нам
 	# он оборвал бы обход списка на первом же «файла нет».

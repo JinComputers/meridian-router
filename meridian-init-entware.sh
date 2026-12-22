@@ -426,7 +426,7 @@ ROUTE_WAIT_PID="${ROUTE_WAIT_PID:-/opt/var/run/qwdtt.route_wait.pid}"
 # Список источников. QWDTT_DIST_BASE ЗАМЕНЯЕТ его целиком (только для прогонов):
 # добавление вторым адресом означало бы, что проверка «раздача недоступна» тайком
 # сходила в живую раздачу и оказалась зелёной и пустой одновременно (правило 20).
-ROUTE_BASES="${QWDTT_DIST_BASE:-http://10.77.77.1:8080/bin http://10.66.66.1:8080/bin http://138.124.78.252:8080/bin}"
+ROUTE_BASES="${QWDTT_DIST_BASE:-http://10.77.77.1:8080/bin http://10.78.77.1:8080/bin http://45.10.247.23/bin http://138.124.78.252:8080/bin}"
 
 # ---------------------------------------------------------------------------
 # Пределы доставки (пункт 7, решения владельца 24.08.2026).
@@ -449,7 +449,7 @@ ROUTE_TOTAL_MAX="${ROUTE_TOTAL_MAX:-300}"          # с, на весь обхо�
 # перестало бы быть правдой молча.
 route_is_inner() {
 	case "$1" in
-		*10.77.77.*|*10.66.66.*) return 0 ;;
+		*10.77.77.*|*10.78.77.*|*10.66.66.*) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -1552,6 +1552,9 @@ storozh_sejchas() { echo "${STOROZH_SEJCHAS:-$(date +%s)}"; }
 # storozh_svyaz — есть ли связь через туннель: ответ шлюза, запасным — 8.8.8.8. Любой ответ = есть.
 storozh_svyaz() {
 	ping -c 3 -W 3 -I "$1" "$STOROZH_SHLYUZ" >/dev/null 2>&1 && return 0
+	if ip -4 addr show dev "$1" 2>/dev/null | grep -q 'inet 10\.78\.'; then
+		ping -c 3 -W 3 -I "$1" 10.78.77.1 >/dev/null 2>&1 && return 0
+	fi
 	ping -c 2 -W 5 -I "$1" 8.8.8.8 >/dev/null 2>&1
 }
 storozh_chitat() {
