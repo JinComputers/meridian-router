@@ -1,6 +1,6 @@
 #!/bin/sh
 [ -n "$MERIDIAN_ROUTE_STATUS_PROFILE" ] && echo "status_profile: -2_script_top $(awk '{print $1}' /proc/uptime 2>/dev/null)" >&2
-VERSION="1.120"
+VERSION="1.122"
 if [ -f "/opt/etc/meridian/meridian.conf" ] && { [ ! -f "/opt/etc/qwdtt/qwdtt.conf" ] || [ "/opt/etc/meridian/meridian.conf" -ef "/opt/etc/qwdtt/qwdtt.conf" ]; }; then
 	MR_ETCDIR="/opt/etc/meridian"; MR_CONFNAME="meridian.conf"
 elif [ -f "$MR_ETCDIR/qwdtt.conf" ] || [ -d "/opt/etc/qwdtt" ]; then
@@ -907,6 +907,35 @@ ru_flag_on() {
 	{ read -r _rfo < "$RUFLAG"; } 2>/dev/null
 	[ "$_rfo" = "on" ]
 }
+ru_blocked_by_bs() {
+	[ "$(qwdtt_path_mode 2>/dev/null)" = "backup" ]
+}
+white_out_auto_on() {
+	white_home_on || return 0
+	out_on && return 0
+	dot_on && return 0
+	nft_meridian_active && return 0
+	iface_exists || return 0
+	route_mine_present || return 0
+	have ipset || return 0
+	[ -n "$(ip -6 route show default 2>/dev/null)" ] && return 0
+	set_exists "$KEEPSET" || return 0
+	_wao_a=$(keep_dns 2>/dev/null | tr '\n' ' ')
+	[ -n "$_wao_a" ] || return 0
+	dns_pool_reset_supported || return 0
+	[ -n "$(dns_server_pid)" ] || return 0
+	if out_apply >/dev/null 2>&1; then
+		out_state_set "$(date +%s)" yes "" "$_wao_a" || { out_teardown >/dev/null 2>&1; return 1; }
+		echo "by=white" >> "$OUTSTATE" 2>/dev/null
+		out_clear_noaddr_mark
+		dns_pool_reset >/dev/null 2>&1 || true
+		keep_build >/dev/null 2>&1 || true
+		log "белый режим: слой out (DNS роутера в туннель) включён автоматически для $_wao_a"
+	else
+		out_teardown >/dev/null 2>&1
+	fi
+	return 0
+}
 ru_flag_set() {
 	mkdir -p "${RUFLAG%/*}" 2>/dev/null
 	echo "$1" > "$RUFLAG.tmp.$$" 2>/dev/null && mv -f "$RUFLAG.tmp.$$" "$RUFLAG" 2>/dev/null
@@ -1178,6 +1207,11 @@ ru_cmd_on() {
 		say "RU-адреса напрямую включены. Действуют в белом режиме; сейчас режим $(state_get mode) — ничего не меняется."
 		return 0
 	fi
+	if ru_blocked_by_bs; then
+		log "ru-direct: флаг сохранён, но туннель на релее (БС) — RU-сайты идут через туннель до возврата прямого пути"
+		say "RU-адреса напрямую приостановлены на время БС (туннель на релее): все RU-сайты идут через туннель и вернутся напрямую, когда заработает прямой путь."
+		return 0
+	fi
 	if ! ru_prigotovit; then
 		_ron=$(ru_reason_get)
 		ru_flag_set off
@@ -1220,7 +1254,10 @@ ru_status_lines() {
 		echo "ru_direct=on"
 		if [ "$_rsm" = "white" ]; then
 			_rr=$(ru_reason_get)
-			if set_exists "$RUDNSSET" && white_home_ru_v_cepochke; then
+			if ru_blocked_by_bs; then
+				_ra=no
+				_rp="приостановлено на время БС (туннель на релее — RU идут через туннель)"
+			elif set_exists "$RUDNSSET" && white_home_ru_v_cepochke; then
 				_ra=yes
 				_rp="действует в белом режиме${_rr:+; $_rr}"
 			else
@@ -1262,7 +1299,7 @@ white_home_rules() {
 	_whr_chain="${1:?white_home_rules: нужна цепочка-получатель}"
 	_whr_ru=""
 	_whr_iskl=""
-	if ru_flag_on; then
+	if ru_flag_on && ! ru_blocked_by_bs; then
 		set_exists "$RUISKLSET" && _whr_iskl=1
 		for _whr_s in "$RUDNSSET"; do
 			set_exists "$_whr_s" && _whr_ru="$_whr_ru $_whr_s"
@@ -1503,6 +1540,12 @@ white_home_off_now() {
 		say "ВНИМАНИЕ: meridian-dns НЕ подтвердил переключение апстрима на split — он мог остаться на clean-only."
 		log "БЕЛЫЙ РЕЖИМ ДОМА снят: meridian-dns НЕ подтвердил split — апстрим мог остаться на clean-only"
 	fi
+	if out_on && [ "$(out_state_get by)" = "white" ]; then
+		out_teardown >/dev/null 2>&1
+		dns_pool_reset >/dev/null 2>&1 || true
+		keep_build >/dev/null 2>&1 || true
+		log "белый режим снят: авто-слой out (by=white) снят"
+	fi
 	ipset destroy "$DIRECTSET" 2>/dev/null
 	rm -f "$AUTOSWITCHACTIVE" 2>/dev/null
 	_prev=""
@@ -1634,7 +1677,8 @@ white_home_ensure() {
 	fi
 	_hru=0
 	_hold=0
-	if ru_flag_on; then
+	white_out_auto_on
+	if ru_flag_on && ! ru_blocked_by_bs; then
 		ru_snimok_vybrat
 		if set_exists "$RUSET"; then
 			log "ensure: остался набор диапазонов $RUSET от прежней версии — пересобираю цепочку и снимаю его"
@@ -1668,7 +1712,7 @@ white_home_ensure() {
 			say "ensure: RU-напрямую включены, а правила нет в белой цепочке — пересобираю"
 			_hn=1
 		fi
-	elif [ -f "$RULOADED" ] || [ -f "$RUDNSMARK" ] || set_exists "$RUSET"; then
+	elif [ -f "$RULOADED" ] || [ -f "$RUDNSMARK" ] || set_exists "$RUSET" || set_exists "$RUDNSSET"; then
 		_hru=1
 		_hn=1
 	fi
@@ -2160,8 +2204,10 @@ white_cmd_home_on() {
 		fi
 	fi
 	white_home_vorota || return 1
-	if ru_flag_on; then
+	if ru_flag_on && ! ru_blocked_by_bs; then
 		ru_prigotovit || say "ВНИМАНИЕ: RU-адреса напрямую не действуют: $(ru_reason_get)"
+	elif ru_flag_on && ru_blocked_by_bs; then
+		log "белый режим: туннель на релее (БС) — RU-напрямую приостановлены, все RU-сайты идут через туннель"
 	fi
 	state_get mode > "$WHITEPREV" 2>/dev/null
 	if ! white_home_apply; then
@@ -2186,6 +2232,7 @@ white_cmd_home_on() {
 	fi
 	: > "$WHITEHOMEEVERUSED" 2>/dev/null
 	date +%s > "$WHITEHOMESINCE" 2>/dev/null
+	white_out_auto_on
 	_whdead=$(( $(date +%s) + _whsec ))
 	if [ "$_whsec" -gt 0 ] 2>/dev/null; then echo "$_whdead" > "$WHITEHOMEDEAD" 2>/dev/null; else : > "$WHITEHOMEDEAD" 2>/dev/null; state_set white yes "белый режим дома включён без окна подтверждения (--confirm 0)"; fi
 	if [ -n "${_AUTOSWITCH_CALLING:-}" ]; then
