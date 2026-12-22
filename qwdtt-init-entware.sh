@@ -1551,6 +1551,13 @@ fajl_mtime() {
 storozh_sejchas() { echo "${STOROZH_SEJCHAS:-$(date +%s)}"; }
 # storozh_svyaz — есть ли связь через туннель: ответ шлюза, запасным — 8.8.8.8. Любой ответ = есть.
 storozh_svyaz() {
+	# 5.92: держим точечный /32-маршрут до шлюза внутри туннеля (нужен после no ip global на Keenetic).
+	if ip -4 addr show dev "$1" 2>/dev/null | grep -q 'inet 10\.77\.'; then
+		ip route replace 10.77.77.1/32 dev "$1" 2>/dev/null || true
+	fi
+	if ip -4 addr show dev "$1" 2>/dev/null | grep -q 'inet 10\.78\.'; then
+		ip route replace 10.78.77.1/32 dev "$1" 2>/dev/null || true
+	fi
 	ping -c 3 -W 3 -I "$1" "$STOROZH_SHLYUZ" >/dev/null 2>&1 && return 0
 	if ip -4 addr show dev "$1" 2>/dev/null | grep -q 'inet 10\.78\.'; then
 		ping -c 3 -W 3 -I "$1" 10.78.77.1 >/dev/null 2>&1 && return 0
