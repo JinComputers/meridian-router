@@ -107,6 +107,66 @@ if [ -z "${QWDTT_INSTALL_SOURCE_ONLY:-}" ]; then
             --teams-only*) echo 'UNAVAILABLE' >&2; exit 1 ;;
         esac
     done
+    # 5.91 (Этап 2 — установка под БС): поддержка --offline [папка|архив.tar.gz] и --mirror <URL>.
+    _m_next=""
+    for _m_arg do
+        if [ "$_m_next" = "offline" ]; then
+            QWDTT_OFFLINE="$_m_arg"; _m_next=""; continue
+        elif [ "$_m_next" = "mirror" ]; then
+            QWDTT_MIRROR_URL="$_m_arg"; _m_next=""; continue
+        fi
+        case "$_m_arg" in
+            --offline) QWDTT_OFFLINE="auto"; _m_next="offline" ;;
+            --offline=*) QWDTT_OFFLINE="${_m_arg#--offline=}" ;;
+            --mirror) _m_next="mirror" ;;
+            --mirror=*) QWDTT_MIRROR_URL="${_m_arg#--mirror=}" ;;
+        esac
+    done
+    if [ -n "${QWDTT_OFFLINE:-}" ] && [ -z "${QWDTT_OFFLINE_DIR:-}" ]; then
+        if [ "$QWDTT_OFFLINE" = "auto" ]; then
+            _m_self_dir=$(dirname "$0" 2>/dev/null || echo ".")
+            if [ -f "$_m_self_dir/SHA256SUMS" ]; then
+                QWDTT_OFFLINE_DIR="$_m_self_dir"
+            elif [ -f "./SHA256SUMS" ]; then
+                QWDTT_OFFLINE_DIR="$(pwd)"
+            else
+                for _m_cand in /tmp/mnt/*/meridian-offline* /tmp/meridian-offline*; do
+                    if [ -d "$_m_cand" ] && [ -f "$_m_cand/SHA256SUMS" ]; then
+                        QWDTT_OFFLINE_DIR="$_m_cand"; break
+                    elif [ -f "$_m_cand" ]; then
+                        QWDTT_OFFLINE="$_m_cand"; break
+                    fi
+                done
+            fi
+        fi
+        if [ -z "${QWDTT_OFFLINE_DIR:-}" ] && [ -d "$QWDTT_OFFLINE" ]; then
+            QWDTT_OFFLINE_DIR="$QWDTT_OFFLINE"
+        elif [ -z "${QWDTT_OFFLINE_DIR:-}" ] && [ -f "$QWDTT_OFFLINE" ]; then
+            _m_ext="/tmp/qwdtt-offline-$$"
+            rm -rf "$_m_ext" 2>/dev/null || true
+            mkdir -p "$_m_ext"
+            case "$QWDTT_OFFLINE" in
+                *.tar.gz|*.tgz) tar -xzf "$QWDTT_OFFLINE" -C "$_m_ext" ;;
+                *.tar) tar -xf "$QWDTT_OFFLINE" -C "$_m_ext" ;;
+                *) echo "Неизвестный формат офлайн-комплекта: $QWDTT_OFFLINE" >&2; exit 1 ;;
+            esac
+            if [ -f "$_m_ext/SHA256SUMS" ]; then
+                QWDTT_OFFLINE_DIR="$_m_ext"
+            else
+                _m_sub=$(find "$_m_ext" -maxdepth 2 -name SHA256SUMS 2>/dev/null | head -n 1)
+                if [ -n "$_m_sub" ]; then
+                    QWDTT_OFFLINE_DIR=$(dirname "$_m_sub")
+                else
+                    echo "В офлайн-архиве $QWDTT_OFFLINE не найден SHA256SUMS" >&2; exit 1
+                fi
+            fi
+        fi
+        if [ -z "${QWDTT_OFFLINE_DIR:-}" ] || [ ! -f "$QWDTT_OFFLINE_DIR/SHA256SUMS" ]; then
+            echo "Офлайн-комплект не найден (${QWDTT_OFFLINE:-auto}): нужна папка или .tar.gz с SHA256SUMS" >&2
+            exit 1
+        fi
+        export QWDTT_OFFLINE_DIR
+    fi
 fi
 # ============================================================
 #  qwdtt installer  —  Keenetic (Entware) + OpenWRT
@@ -284,23 +344,18 @@ build_base_urls() {
 	# (правило 20, уже стоило нам зелёных тестов панели).
 	# WG (10.66.66.1) СНЯТ 13.09.2026 вместе с самим модулем — умолчание
 	# держит только живой шлюз RAW-режима.
-	for _ip in ${QWDTT_INTERNAL_BASES-10.77.77.1}; do
+	if [ -n "${QWDTT_OFFLINE_DIR:-}" ]; then
+		echo "local://${QWDTT_OFFLINE_DIR%/}"
+		return 0
+	fi
+	for _ip in ${QWDTT_INTERNAL_BASES-10.77.77.1 10.78.77.1}; do
 		if same_net16 "$_ip"; then
 			# ТОТ ЖЕ $QWDTT_CHANNEL, что и у публичных источников выше — не
 			# отдельная константа «/bin». Это и есть правка 22.09.2026.
 			_urls="${_urls:+$_urls }http://$_ip:8080/$QWDTT_CHANNEL"
 		fi
 	done
-	# GITHUB — ОСНОВНОЙ ПУБЛИЧНЫЙ ИСТОЧНИК, 15.09.2026: владелец, дословно,
-	# «сделай основным зеркало на гитхабе». Ветка (entware/openwrt) уже
-	# подставлена в PUBLIC_BASE_URL_GH ДО вызова этой функции — build_base_urls
-	# вызывается ПОСЛЕ detect_platform именно ради этого (см. место вызова).
-	# RU-ЗЕРКАЛО ПЕРВЫМ ИЗ ПУБЛИЧНЫХ — 17.10.2026, живой случай: Keenetic на 4G-модеме под белыми списками.
-	# Маленькие файлы с Парижа проходят (проба VERSION_CLIENT его принимает), а клиент 4,2 МБ обрывается на
-	# середине (журнал nginx: 2,4 МБ, потом 0,98 МБ); RU-зеркало под белыми списками работает (m.sh скачался
-	# с него), но стояло последним и до него доходило только после 600-секундного предела. Клиенты у нас из РФ,
-	# поэтому RU → GitHub → Париж. У беты RU пуст — порядок там GitHub → Париж, как был. Внутренний источник
-	# шлюза (выше) остаётся первым. Сумму каждого файла по-прежнему сверяет SHA256SUMS, источник не важен.
+	[ -n "${QWDTT_MIRROR_URL:-}" ] && _urls="${_urls:+$_urls }${QWDTT_MIRROR_URL%/}"
 	[ -n "$PUBLIC_BASE_URL_RU" ] && _urls="${_urls:+$_urls }$PUBLIC_BASE_URL_RU"
 	[ -n "$PUBLIC_BASE_URL_GH" ] && _urls="${_urls:+$_urls }$PUBLIC_BASE_URL_GH"
 	_urls="${_urls:+$_urls }$PUBLIC_BASE_URL"
@@ -318,7 +373,7 @@ base_urls_sane() {
 	esac
 	for _u in $_list; do
 		case "$_u" in
-			http://*|https://*) : ;;
+			http://*|https://*|local://*) : ;;
 			*) echo "источник не похож на адрес: «$_u»"; return 1 ;;
 		esac
 	done
@@ -1173,7 +1228,7 @@ owrt_snyat_kopii() {
 }
 
 owrt_sha() { if [ -f "$1" ] && command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; fi; return 0; }
-owrt_tunnel() { ping -c 1 -W 3 10.77.77.1 >/dev/null 2>&1; }
+owrt_tunnel() { ping -c 1 -W 3 10.77.77.1 >/dev/null 2>&1 || ping -c 1 -W 3 10.78.77.1 >/dev/null 2>&1; }
 
 # owrt_zapomnit — ДО замены клиента и панели: что стояло и жив ли туннель.
 OWRT_KL_SHA0=""; OWRT_WEB_SHA0=""; OWRT_WEBI_SHA0=""; OWRT_TUN0=0
@@ -1678,6 +1733,10 @@ klyuch_proverit() {
 			KLYUCH_POCHEMU="в ключе есть недопустимые символы. Вставьте только ключ целиком без кавычек и пробелов внутри"
 			return 1 ;;
 	esac
+	if [ -n "${QWDTT_OFFLINE_DIR:-}" ] && [ "${QWDTT_ONLINE_KEYCHECK:-0}" != 1 ]; then
+		etap "Офлайн-установка: проверку ключа на сервере выполнит панель после поднятия туннеля."
+		return 0
+	fi
 	if meridian_api_select; then
 		_kq="$KLYUCH_URL?key=$PASSWORD"
 		case "${DEVICE_ID:-}" in ""|*[!A-Za-z0-9_-]*) ;; *) _kq="$_kq&device_id=$DEVICE_ID" ;; esac
@@ -1747,7 +1806,7 @@ klyuch_proverit() {
 belyj_tunnel_zhiv() {
 	_bt_i=0
 	while [ "$_bt_i" -lt 12 ]; do
-		ping -c 1 -W 3 10.77.77.1 >/dev/null 2>&1 && return 0
+		{ ping -c 1 -W 3 10.77.77.1 >/dev/null 2>&1 || ping -c 1 -W 3 10.78.77.1 >/dev/null 2>&1; } && return 0
 		sleep 2; _bt_i=$((_bt_i + 1))
 	done
 	return 1
@@ -2904,7 +2963,8 @@ imya_istochnika() {
 		*45.10.247.23*) echo "зеркало RU" ;;
 		*githubusercontent*|*github.com*) echo "GitHub" ;;
 		*138.124.78.252*) echo "сервер" ;;
-		http://10.77.77.1:*) echo "шлюз внутри туннеля" ;;
+		http://10.77.77.1:*|http://10.78.77.1:*) echo "шлюз внутри туннеля" ;;
+		local://*) echo "офлайн-комплект" ;;
 		*) _ii=${1#*://}; echo "${_ii%%/*}" ;;
 	esac
 }
@@ -2913,6 +2973,13 @@ imya_istochnika() {
 # свой таймаут curl/wget ловит мёртвое соединение, но не всякое «замершее на середине». В поток (dl - …) — как было:
 # формы с собственным таймаутом идут как есть, формы без него получают предел 600 с.
 dl() {
+	case "${2:-}" in
+		local://*)
+			_dl_src="${2#local://}"
+			[ -f "$_dl_src" ] || return 1
+			if [ "$1" = "-" ]; then cat "$_dl_src"; else cp "$_dl_src" "$1"; fi
+			return $? ;;
+	esac
 	case "$1" in
 		-)
 			case "$DL" in
@@ -2989,6 +3056,15 @@ try_form() { # try_form "форма" — годится ли она хоть с 
 remote_size_kb() {
 	_rname="$1"
 	for _b in $BASE_URLS; do
+		case "$_b" in
+			local://*)
+				_lf="${_b#local://}/$_rname"
+				if [ -f "$_lf" ]; then
+					_len=$(wc -c < "$_lf" 2>/dev/null | tr -d ' \r\n')
+					case "$_len" in ""|*[!0-9]*) ;; *) echo $(( (_len + 1023) / 1024 )); return 0 ;; esac
+				fi
+				continue ;;
+		esac
 		_len=""
 		if command -v curl >/dev/null 2>&1; then
 			_len=$(curl -fsSI --connect-timeout 5 --max-time 20 "$_b/$_rname" 2>/dev/null |
@@ -3014,6 +3090,16 @@ remote_size_kb() {
 
 pick_downloader() {
 	mkdir -p "$RUN_DIR" 2>/dev/null || true
+	case "${BASE_URLS:-}" in
+		local://*)
+			_ldir="${BASE_URLS#local://}"
+			if [ -f "$_ldir/SHA256SUMS" ]; then
+				DL="local"
+				say "Источник: локальный офлайн-комплект ($_ldir)"
+				return 0
+			fi
+			die "Офлайн-комплект не найден или неполный: $_ldir" ;;
+	esac
 	if command -v curl >/dev/null 2>&1; then
 		try_form "curl -fsSL --connect-timeout 5 --max-time 600 -o" && return 0
 	fi
@@ -6076,10 +6162,17 @@ proverit_iptables_entware() {
 		if [ -x "/opt/sbin/$_pi_t" ] || [ -x "/sbin/$_pi_t" ] || [ -x "/usr/sbin/$_pi_t" ] || command -v "$_pi_t" >/dev/null 2>&1; then
 			continue
 		fi
-		etap "Не найден $_pi_t (нужен для маршрутизации) — докачиваю через opkg…"
-		if ! opkg install "$_pi_t" >/dev/null 2>&1; then
-			if [ "$_pi_obnovlen" = 0 ]; then opkg update >/dev/null 2>&1 || true; _pi_obnovlen=1; fi
-			opkg install "$_pi_t" >/dev/null 2>&1 || true
+		if [ -n "${QWDTT_OFFLINE_DIR:-}" ]; then
+			etap "Не найден $_pi_t — пробую поставить из локальных .ipk офлайн-комплекта…"
+			for _pi_f in "$QWDTT_OFFLINE_DIR"/libmnl_*.ipk "$QWDTT_OFFLINE_DIR"/libipset_*.ipk "$QWDTT_OFFLINE_DIR"/"$_pi_t"_*.ipk; do
+				[ -f "$_pi_f" ] && opkg install "$_pi_f" >/dev/null 2>&1 || true
+			done
+		else
+			etap "Не найден $_pi_t (нужен для маршрутизации) — докачиваю через opkg…"
+			if ! opkg install "$_pi_t" >/dev/null 2>&1; then
+				if [ "$_pi_obnovlen" = 0 ]; then opkg update >/dev/null 2>&1 || true; _pi_obnovlen=1; fi
+				opkg install "$_pi_t" >/dev/null 2>&1 || true
+			fi
 		fi
 		if [ -x "/opt/sbin/$_pi_t" ] || [ -x "/sbin/$_pi_t" ] || [ -x "/usr/sbin/$_pi_t" ] || command -v "$_pi_t" >/dev/null 2>&1; then
 			etap "$_pi_t установлен"
