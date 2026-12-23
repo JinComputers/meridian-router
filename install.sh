@@ -2774,11 +2774,30 @@ fetch_to_target() {
 		auto_cleanup_for_space "$DDIR" "$NEEDKB"
 		AVAILKB=$(df $DF_OPT "$DDIR" 2>/dev/null | awk 'NR==2{print $4}')
 	fi
+	_TMP_STAGE=0
 	if [ -n "$AVAILKB" ] && [ "$AVAILKB" -lt "$NEEDKB" ]; then
-		say "Мало места в $DDIR: нужно ${NEEDKB} КБ, свободно ${AVAILKB} КБ — не хватает $((NEEDKB - AVAILKB)) КБ"
-		say "Освободить: meridian-ctl cleanup"
-		return 1
+		_ts_oldkb=0
+		if [ "$KIND" = elf ] && [ -f "$DEST" ] && [ ! -L "$DEST" ]; then
+			_ts_oldb=$( { wc -c < "$DEST"; } 2>/dev/null | tr -d ' ' )
+			case "$_ts_oldb" in ''|*[!0-9]*) _ts_oldb=0 ;; esac
+			_ts_oldkb=$(( (_ts_oldb + 1023) / 1024 ))
+		fi
+		_ts_tmpavail=$(df $DF_OPT /tmp 2>/dev/null | awk 'NR==2{print $4}')
+		case "$_ts_tmpavail" in ''|*[!0-9]*) _ts_tmpavail=0 ;; esac
+		if [ "$_ts_oldkb" -gt 0 ] && [ "$_ts_tmpavail" -ge 16384 ] && [ "$_ts_tmpavail" -gt "$NEEDKB" ] && \
+		   [ $(( AVAILKB + _ts_oldkb )) -ge "$NEEDKB" ] && command -v sha256sum >/dev/null 2>&1; then
+			_TMP_STAGE=1
+			TMPF="/tmp/.$(basename "$DEST").incoming.$$"
+			rm -f "$TMPF" 2>/dev/null || true
+			say "  мало места в $DDIR (${AVAILKB} КБ из ${NEEDKB} КБ), но в /tmp свободно $((_ts_tmpavail / 1024)) МБ — включаю безопасную замену через /tmp (с проверкой SHA256 и ELF до удаления старого файла)"
+		else
+			say "Мало места в $DDIR: нужно ${NEEDKB} КБ, свободно ${AVAILKB} КБ — не хватает $((NEEDKB - AVAILKB)) КБ"
+			say "Освободить: meridian-ctl cleanup"
+			return 1
+		fi
 	fi
+	_SUMS_DIR="$DDIR"
+	[ "$_TMP_STAGE" = 1 ] && _SUMS_DIR="/tmp"
 
 	GOT=0
 	USEDBASE=""
@@ -2824,7 +2843,7 @@ fetch_to_target() {
 				elif [ "$_PANEL_STRICT" = panel-manifest-required ]; then
 					# Bind this ELF to the manifest from THIS same source. If
 					# absent or mismatched, discard it and try the next source.
-					_ps_sums="$DDIR/.SHA256SUMS.$$"; _ps_want=""; _ps_have=""
+					_ps_sums="$_SUMS_DIR/.SHA256SUMS.$$"; _ps_want=""; _ps_have=""
 					if command -v sha256sum >/dev/null 2>&1 && dl "$_ps_sums" "$base/SHA256SUMS" 2>/dev/null; then
 						_ps_want=$(awk -v target="$SRCNAME" '$2 == target {seen++; if (NF == 2) value=$1; else bad=1} END {if (seen == 1 && !bad) print value}' "$_ps_sums" 2>/dev/null)
 						case "$_ps_want" in ''|*[!0-9a-f]*) _ps_want="";; esac
@@ -2906,7 +2925,7 @@ fetch_to_target() {
 	# Сумма — если и опубликована, и есть чем считать. Не отказ при отсутствии
 	# sha256sum на прошивке, но заметная строка.
 	if [ "$FETCH_VERIFIED" != 1 ] && command -v sha256sum >/dev/null 2>&1; then
-		SUMS="$DDIR/.SHA256SUMS.$$"
+		SUMS="$_SUMS_DIR/.SHA256SUMS.$$"
 		if dl "$SUMS" "$USEDBASE/SHA256SUMS" 2>/dev/null; then
 			WANT=$(awk -v n="$SRCNAME" '$2 == n {print $1}' "$SUMS" 2>/dev/null | head -1)
 			rm -f "$SUMS"
@@ -2926,14 +2945,66 @@ fetch_to_target() {
 	fi
 
 	if [ "$_PANEL_STRICT" = client-pin-required ]; then
-		[ "$FETCH_VERIFIED" = 1 ] && chmod 755 "$TMPF" && \
-			meridian_checked_version "$TMPF" && \
-			meridian_standard_install_ok && _client_before=$(meridian_current_client) && \
-			[ "$_client_before" = "$MERIDIAN_BEFORE_CLIENT" ] && \
-			meridian_keep_previous && meridian_standard_install_ok && \
-			[ "$(meridian_current_client)" = "$MERIDIAN_BEFORE_CLIENT" ] || {
-				rm -f "$TMPF"; say "Клиент не запустился или файлы обновились параллельно. Замена отменена."; return 1;
-			}
+		if [ "$_TMP_STAGE" = 1 ]; then
+			[ "$FETCH_VERIFIED" = 1 ] && chmod 755 "$TMPF" && \
+				meridian_checked_version "$TMPF" && \
+				meridian_standard_install_ok && _client_before=$(meridian_current_client) && \
+				[ "$_client_before" = "$MERIDIAN_BEFORE_CLIENT" ] || {
+					rm -f "$TMPF"; say "Клиент не запустился или файлы обновились параллельно. Замена отменена."; return 1;
+				}
+		else
+			[ "$FETCH_VERIFIED" = 1 ] && chmod 755 "$TMPF" && \
+				meridian_checked_version "$TMPF" && \
+				meridian_standard_install_ok && _client_before=$(meridian_current_client) && \
+				[ "$_client_before" = "$MERIDIAN_BEFORE_CLIENT" ] && \
+				meridian_keep_previous && meridian_standard_install_ok && \
+				[ "$(meridian_current_client)" = "$MERIDIAN_BEFORE_CLIENT" ] || {
+					rm -f "$TMPF"; say "Клиент не запустился или файлы обновились параллельно. Замена отменена."; return 1;
+				}
+		fi
+	fi
+	if [ "$_TMP_STAGE" = 1 ]; then
+		if [ "$FETCH_VERIFIED" != 1 ]; then
+			rm -f "$TMPF"
+			say "Отмена замены через /tmp: сумма $SRCNAME не подтверждена (старый $DEST не тронут)"
+			return 1
+		fi
+		_ts_avail_now=$(df $DF_OPT "$DDIR" 2>/dev/null | awk 'NR==2{print $4}')
+		_ts_newb=$( { wc -c < "$TMPF"; } 2>/dev/null | tr -d ' ' )
+		case "$_ts_newb" in ''|*[!0-9]*) _ts_newb=0 ;; esac
+		_ts_newkb=$(( (_ts_newb + 1023) / 1024 ))
+		_ts_oldb=$( { wc -c < "$DEST"; } 2>/dev/null | tr -d ' ' )
+		case "$_ts_oldb" in ''|*[!0-9]*) _ts_oldb=0 ;; esac
+		_ts_oldkb=$(( (_ts_oldb + 1023) / 1024 ))
+		if [ -n "$_ts_avail_now" ] && [ $(( _ts_avail_now + _ts_oldkb )) -lt $(( _ts_newkb + 256 )) ]; then
+			rm -f "$TMPF"
+			say "Отмена замены через /tmp: даже после удаления старого файла в $DDIR не хватит места"
+			return 1
+		fi
+		case "$(basename "$DEST")" in
+			qwdtt|meridian)
+				for _ts_init in /opt/etc/init.d/S99qwdtt /opt/etc/init.d/S99meridian; do
+					[ -x "$_ts_init" ] && "$_ts_init" stop >/dev/null 2>&1 || true
+				done
+				;;
+			qwdtt-web|meridian-web)
+				for _ts_init in /opt/etc/init.d/S98qwdtt-web /opt/etc/init.d/S98meridian-web; do
+					[ -x "$_ts_init" ] && "$_ts_init" stop >/dev/null 2>&1 || true
+				done
+				;;
+		esac
+		say "  новый $SRCNAME проверен в /tmp — освобождаю место (удаляю старый $DEST) и записываю новый"
+		rm -f "$DEST" || { rm -f "$TMPF"; say "Не удалось удалить старый $DEST"; return 1; }
+		sync 2>/dev/null || true
+		sleep 1
+		if ! cp -f "$TMPF" "$DEST"; then
+			say "ОШИБКА: не удалось записать $DEST (проверенный файл оставлен в $TMPF)"
+			return 1
+		fi
+		chmod 755 "$DEST" 2>/dev/null || chmod +x "$DEST"
+		sync 2>/dev/null || true
+		rm -f "$TMPF"
+		return 0
 	fi
 	mv -f "$TMPF" "$DEST" || { rm -f "$TMPF"; say "Не подменить $DEST"; return 1; }
 	chmod +x "$DEST"
