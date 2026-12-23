@@ -578,7 +578,9 @@ cleanup() {
 
 	echo "-- логи: обрезаю до потолка $(mb "$LOGMAX") МБ, оставляю один прошлый --"
 	for f in "$LOGDIR"/qwdtt.log "$LOGDIR"/qwdtt-web.log "$LOGDIR"/qwdtt-probe.log \
-	         "$LOGDIR"/qwdtt.log.updater "$LOGDIR"/qwdtt-web.log.updater; do
+	         "$LOGDIR"/qwdtt.log.updater "$LOGDIR"/qwdtt-web.log.updater \
+	         "$LOGDIR"/meridian.log "$LOGDIR"/meridian-web.log "$LOGDIR"/meridian-dns.log \
+	         "$LOGDIR"/meridian-antidpi.log "$LOGDIR"/meridian-route.log; do
 		trim_log "$f"
 	done
 	for f in "$LOGDIR"/qwdtt*.log.[2-9] "$LOGDIR"/qwdtt*.log.[1-9][0-9] \
@@ -586,6 +588,33 @@ cleanup() {
 		[ -e "$f" ] || continue
 		drop "$f" "прошлых логов держим ровно один"
 	done
+
+	echo "-- старые снимки конфигов --"
+	for f in "$OPTROOT"/etc/qwdtt/*.prev-* "$OPTROOT"/etc/qwdtt/*.before-* \
+	         "$OPTROOT"/etc/qwdtt/*.pered-* "$OPTROOT"/etc/qwdtt/*.bak-* \
+	         "$OPTROOT"/etc/meridian-antidpi/.init-shablon.sha256.prev-* \
+	         "$OPTROOT"/etc/meridian-antidpi/*.before-*; do
+		[ -f "$f" ] || continue
+		drop "$f" "устаревший снимок настроек"
+	done
+
+	if [ "$CLEAN_LOW" = 1 ]; then
+		for _pair in "qwdtt:meridian" "qwdtt-web:meridian-web"; do
+			_pa="$BINDIR/${_pair%%:*}"; _pb="$BINDIR/${_pair##*:}"
+			if [ -f "$_pa" ] && [ ! -L "$_pa" ] && [ -f "$_pb" ] && [ ! -L "$_pb" ] && cmp -s "$_pa" "$_pb" 2>/dev/null; then
+				_psz=$(sizeof "$_pb")
+				if [ "$CLEAN_DRY" = 1 ]; then
+					echo "  схлопну дубль в симлинк: $_pb → ${_pair%%:*} ($(mb "$_psz") МБ)"
+					CLEAN_FREED=$((CLEAN_FREED + _psz)); CLEAN_GONE=$((CLEAN_GONE + 1))
+				else
+					if rm -f "$_pb" && ln -s "${_pair%%:*}" "$_pb" 2>/dev/null; then
+						echo "  схлопнут дубль в симлинк: $_pb → ${_pair%%:*} ($(mb "$_psz") МБ)"
+						CLEAN_FREED=$((CLEAN_FREED + _psz)); CLEAN_GONE=$((CLEAN_GONE + 1))
+					fi
+				fi
+			fi
+		done
+	fi
 
 	# 11.10.2026 (клиент f71fc2a9): кнопка не освобождала место — по одной копии на компонент оставалась
 	# всегда, а на 16-мегабайтном разделе это и есть всё место. Теперь при малом месте их снимает и кнопка.
