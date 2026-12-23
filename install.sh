@@ -2636,6 +2636,101 @@ binary_runs() {
 # оставляло роутер без панели.
 #
 # Аргументы: имя-в-раздаче путь-назначения минимальный-размер [elf|script]
+# auto_cleanup_for_space — безопасная автоочистка места на разделе перед установкой/обновлением.
+# Трогает только наш мусор (бэкапы/обрывки/ротацию логов/дубли бинарей/старые снимки конфигов),
+# живые конфиги, ключи и списки маршрутов не трогает никогда.
+auto_cleanup_for_space() {
+	_acs_dir="$1"; _acs_need="${2:-0}"
+	_acs_before=$(df $DF_OPT "$_acs_dir" 2>/dev/null | awk 'NR==2{print $4}')
+	say "Мало места в $_acs_dir (свободно ${_acs_before:-?} КБ, нужно ${_acs_need} КБ) — запускаю автоматическую очистку…"
+
+	# 1. Штатная уборка meridian-ctl (если установлена).
+	for _acs_ctl in /opt/bin/meridian-ctl /usr/bin/meridian-ctl /opt/bin/qwdtt-ctl; do
+		if [ -x "$_acs_ctl" ]; then
+			"$_acs_ctl" cleanup >/dev/null 2>&1 || true
+			break
+		fi
+	done
+
+	_acs_now=$(df $DF_OPT "$_acs_dir" 2>/dev/null | awk 'NR==2{print $4}')
+	if [ -n "$_acs_now" ] && [ "$_acs_now" -ge "$_acs_need" ] 2>/dev/null; then
+		say "  очистка освободила $((_acs_now - ${_acs_before:-0})) КБ (свободно ${_acs_now} КБ) — продолжаю"
+		return 0
+	fi
+
+	# 2. Встроенная безопасная зачистка (работает даже при старом/отсутствующем meridian-ctl).
+	_acs_root=""
+	case "$_acs_dir" in
+		/opt/*|/opt) _acs_root="/opt" ;;
+	esac
+	if [ -n "$_acs_root" ]; then
+		# 2a. Откатные копии и обрывки в backup и рядом с бинарями (не трогаем текущие живые бинари и TMPF).
+		for _acs_bdir in "$_acs_root/var/backup/qwdtt" "$_acs_root/var/backup/meridian"; do
+			[ -d "$_acs_bdir" ] || continue
+			for _acs_f in "$_acs_bdir"/*; do
+				[ -f "$_acs_f" ] || continue
+				rm -f "$_acs_f" 2>/dev/null || true
+			done
+		done
+		for _acs_c in qwdtt meridian qwdtt-web meridian-web meridian-dns meridian-antidpi meridian-route meridian-ctl qwdtt-ctl; do
+			for _acs_f in "$_acs_dir/$_acs_c".bak "$_acs_dir/$_acs_c".bak.* "$_acs_dir/$_acs_c".prev.* \
+			              "$_acs_dir/$_acs_c".prev-* "$_acs_dir/$_acs_c".pered-* "$_acs_dir/$_acs_c".prevprod \
+			              "$_acs_dir/$_acs_c".old "$_acs_dir/$_acs_c".failed "$_acs_dir/$_acs_c".trim \
+			              "$_acs_dir/$_acs_c".dl.*; do
+				[ -e "$_acs_f" ] || [ -L "$_acs_f" ] || continue
+				[ "$_acs_f" = "${TMPF:-}" ] && continue
+				rm -f "$_acs_f" 2>/dev/null || true
+			done
+		done
+
+		# 2b. Ротированные логи и обрезка раздувшихся логов > 64 КБ.
+		for _acs_f in "$_acs_root"/var/log/qwdtt*.log.[0-9]* "$_acs_root"/var/log/meridian*.log.[0-9]* \
+		              "$_acs_root"/var/log/qwdtt*.log.old "$_acs_root"/var/log/meridian*.log.old; do
+			[ -f "$_acs_f" ] && rm -f "$_acs_f" 2>/dev/null || true
+		done
+		for _acs_f in "$_acs_root"/var/log/qwdtt.log "$_acs_root"/var/log/qwdtt-web.log \
+		              "$_acs_root"/var/log/meridian.log "$_acs_root"/var/log/meridian-web.log \
+		              "$_acs_root"/var/log/meridian-dns.log "$_acs_root"/var/log/meridian-antidpi.log; do
+			[ -f "$_acs_f" ] || continue
+			_acs_sz=$(wc -c < "$_acs_f" 2>/dev/null | tr -d ' ' || echo 0)
+			if [ "${_acs_sz:-0}" -gt 65536 ] 2>/dev/null; then
+				if tail -c 32768 "$_acs_f" > "$_acs_f.trim" 2>/dev/null && [ -s "$_acs_f.trim" ]; then
+					mv -f "$_acs_f.trim" "$_acs_f" 2>/dev/null || rm -f "$_acs_f.trim" 2>/dev/null || true
+				else
+					: > "$_acs_f" 2>/dev/null || true
+					rm -f "$_acs_f.trim" 2>/dev/null || true
+				fi
+			fi
+		done
+
+		# 2c. Старые снимки конфигов (живые конфиги не трогаем).
+		for _acs_f in "$_acs_root"/etc/qwdtt/*.prev-* "$_acs_root"/etc/qwdtt/*.before-* \
+		              "$_acs_root"/etc/qwdtt/*.pered-* "$_acs_root"/etc/qwdtt/*.bak-* \
+		              "$_acs_root"/etc/meridian-antidpi/.init-shablon.sha256.prev-* \
+		              "$_acs_root"/etc/meridian-antidpi/*.before-*; do
+			[ -f "$_acs_f" ] && rm -f "$_acs_f" 2>/dev/null || true
+		done
+
+		# 2d. Кэш opkg (если есть).
+		[ -d "$_acs_root/var/cache/opkg" ] && rm -f "$_acs_root/var/cache/opkg"/*.ipk 2>/dev/null || true
+
+		# 2e. Схлопывание идентичных дублей бинарей (qwdtt/meridian, qwdtt-web/meridian-web) в симлинки.
+		for _acs_pair in "qwdtt:meridian" "qwdtt-web:meridian-web"; do
+			_acs_a="$_acs_dir/${_acs_pair%%:*}"; _acs_b="$_acs_dir/${_acs_pair##*:}"
+			if [ -f "$_acs_a" ] && [ ! -L "$_acs_a" ] && [ -f "$_acs_b" ] && [ ! -L "$_acs_b" ]; then
+				if cmp -s "$_acs_a" "$_acs_b" 2>/dev/null; then
+					rm -f "$_acs_b" && ln -s "${_acs_pair%%:*}" "$_acs_b" 2>/dev/null || true
+				fi
+			fi
+		done
+	fi
+
+	_acs_after=$(df $DF_OPT "$_acs_dir" 2>/dev/null | awk 'NR==2{print $4}')
+	if [ -n "$_acs_after" ] && [ -n "$_acs_before" ] && [ "$_acs_after" -gt "$_acs_before" ] 2>/dev/null; then
+		say "  очистка освободила $((_acs_after - _acs_before)) КБ (теперь свободно ${_acs_after} КБ)"
+	fi
+}
+
 fetch_to_target() {
 	SRCNAME="$1"; DEST="$2"; MINSIZE="$3"; KIND="${4:-elf}"
 	_PANEL_STRICT="${5:-}"
@@ -2675,6 +2770,10 @@ fetch_to_target() {
 		say "  размер $1 у раздачи не спросить — место проверяю по нижнему порогу ($NEEDKB КБ)"
 	fi
 	[ -n "$AVAILKB" ] || say "ВНИМАНИЕ: df на этом роутере не отвечает — свободное место НЕ проверено"
+	if [ -n "$AVAILKB" ] && [ "$AVAILKB" -lt "$NEEDKB" ]; then
+		auto_cleanup_for_space "$DDIR" "$NEEDKB"
+		AVAILKB=$(df $DF_OPT "$DDIR" 2>/dev/null | awk 'NR==2{print $4}')
+	fi
 	if [ -n "$AVAILKB" ] && [ "$AVAILKB" -lt "$NEEDKB" ]; then
 		say "Мало места в $DDIR: нужно ${NEEDKB} КБ, свободно ${AVAILKB} КБ — не хватает $((NEEDKB - AVAILKB)) КБ"
 		say "Освободить: meridian-ctl cleanup"

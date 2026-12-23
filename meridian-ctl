@@ -578,7 +578,9 @@ cleanup() {
 
 	echo "-- логи: обрезаю до потолка $(mb "$LOGMAX") МБ, оставляю один прошлый --"
 	for f in "$LOGDIR"/qwdtt.log "$LOGDIR"/qwdtt-web.log "$LOGDIR"/qwdtt-probe.log \
-	         "$LOGDIR"/qwdtt.log.updater "$LOGDIR"/qwdtt-web.log.updater; do
+	         "$LOGDIR"/qwdtt.log.updater "$LOGDIR"/qwdtt-web.log.updater \
+	         "$LOGDIR"/meridian.log "$LOGDIR"/meridian-web.log "$LOGDIR"/meridian-dns.log \
+	         "$LOGDIR"/meridian-antidpi.log "$LOGDIR"/meridian-route.log; do
 		trim_log "$f"
 	done
 	for f in "$LOGDIR"/qwdtt*.log.[2-9] "$LOGDIR"/qwdtt*.log.[1-9][0-9] \
@@ -586,6 +588,33 @@ cleanup() {
 		[ -e "$f" ] || continue
 		drop "$f" "прошлых логов держим ровно один"
 	done
+
+	echo "-- старые снимки конфигов --"
+	for f in "$OPTROOT"/etc/qwdtt/*.prev-* "$OPTROOT"/etc/qwdtt/*.before-* \
+	         "$OPTROOT"/etc/qwdtt/*.pered-* "$OPTROOT"/etc/qwdtt/*.bak-* \
+	         "$OPTROOT"/etc/meridian-antidpi/.init-shablon.sha256.prev-* \
+	         "$OPTROOT"/etc/meridian-antidpi/*.before-*; do
+		[ -f "$f" ] || continue
+		drop "$f" "устаревший снимок настроек"
+	done
+
+	if [ "$CLEAN_LOW" = 1 ]; then
+		for _pair in "qwdtt:meridian" "qwdtt-web:meridian-web"; do
+			_pa="$BINDIR/${_pair%%:*}"; _pb="$BINDIR/${_pair##*:}"
+			if [ -f "$_pa" ] && [ ! -L "$_pa" ] && [ -f "$_pb" ] && [ ! -L "$_pb" ] && cmp -s "$_pa" "$_pb" 2>/dev/null; then
+				_psz=$(sizeof "$_pb")
+				if [ "$CLEAN_DRY" = 1 ]; then
+					echo "  схлопну дубль в симлинк: $_pb → ${_pair%%:*} ($(mb "$_psz") МБ)"
+					CLEAN_FREED=$((CLEAN_FREED + _psz)); CLEAN_GONE=$((CLEAN_GONE + 1))
+				else
+					if rm -f "$_pb" && ln -s "${_pair%%:*}" "$_pb" 2>/dev/null; then
+						echo "  схлопнут дубль в симлинк: $_pb → ${_pair%%:*} ($(mb "$_psz") МБ)"
+						CLEAN_FREED=$((CLEAN_FREED + _psz)); CLEAN_GONE=$((CLEAN_GONE + 1))
+					fi
+				fi
+			fi
+		done
+	fi
 
 	# 11.10.2026 (клиент f71fc2a9): кнопка не освобождала место — по одной копии на компонент оставалась
 	# всегда, а на 16-мегабайтном разделе это и есть всё место. Теперь при малом месте их снимает и кнопка.
@@ -659,14 +688,55 @@ fi
 # Своей копии «как определить архитектуру», «чем качать» и «как безопасно
 # положить файл» здесь НЕТ намеренно. Всё это живёт в установщике, и repair его
 # ПОДКЛЮЧАЕТ: две копии одной логики разойдутся, и разойдутся молча.
-REPAIR_BASE="${QWDTT_REPAIR_BASE:-http://138.124.78.252:8080/bin}"
+REPAIR_BASE="${QWDTT_REPAIR_BASE:-}"
+
+# repair_bases — источники для скачивания install.sh в repair().
+# 5.91: под белыми списками сначала пробуем шлюз ВНУТРИ поднятого туннеля
+# (10.77.77.1 для обычного/DION, 10.78.77.1 для VK Teams), затем RU-зеркало,
+# GitHub и Париж. Явный QWDTT_REPAIR_BASE переопределяет список целиком.
+repair_local_ipv4() {
+	if command -v ip >/dev/null 2>&1; then
+		ip -4 addr show 2>/dev/null | awk '/inet / { sub(/\/.*/, "", $2); print $2 }'
+	elif command -v ifconfig >/dev/null 2>&1; then
+		ifconfig 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p; s/.*inet \([0-9.]*\) .*/\1/p'
+	fi
+}
+repair_bases() {
+	if [ -n "${QWDTT_REPAIR_BASE:-}" ]; then
+		echo "$QWDTT_REPAIR_BASE"
+		return 0
+	fi
+	_rb=""
+	_ips=$(repair_local_ipv4 2>/dev/null || true)
+	_rdev=$(ip -4 -o addr show 2>/dev/null | awk '$4 ~ /^10\.77\./ {print $2; exit}')
+	if [ -n "$_rdev" ]; then
+		ip route replace 10.77.77.1/32 dev "$_rdev" 2>/dev/null || true
+		_rb="${_rb:+$_rb }http://10.77.77.1:8080/bin"
+	elif printf '%s\n' "$_ips" | grep -q '^10\.77\.'; then
+		_rb="${_rb:+$_rb }http://10.77.77.1:8080/bin"
+	fi
+	_tdev=$(ip -4 -o addr show 2>/dev/null | awk '$4 ~ /^10\.78\./ {print $2; exit}')
+	if [ -n "$_tdev" ]; then
+		ip route replace 10.78.77.1/32 dev "$_tdev" 2>/dev/null || true
+		_rb="${_rb:+$_rb }http://10.78.77.1:8080/bin"
+	elif printf '%s\n' "$_ips" | grep -q '^10\.78\.'; then
+		_rb="${_rb:+$_rb }http://10.78.77.1:8080/bin"
+	fi
+	if [ -n "${QWDTT_MIRROR_URL:-}" ]; then
+		_rb="${_rb:+$_rb }${QWDTT_MIRROR_URL%/}"
+	fi
+	_gh_br="entware"
+	if [ ! -d /opt/etc/init.d ] && [ -f /etc/openwrt_release ]; then _gh_br="openwrt"; fi
+	_rb="${_rb:+$_rb }http://45.10.247.23/bin https://raw.githubusercontent.com/JinComputers/meridian-router/$_gh_br http://138.124.78.252:8080/bin"
+	echo "$_rb"
+}
 
 # bootstrap_get — принести один файл ДО того, как у нас есть выбранный загрузчик.
 # Формы перебираются, потому что `wget -T` на части прошивок не ругается, а
 # падает по сигналу (та самая авария).
 bootstrap_get() { # bootstrap_get КУДА АДРЕС
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --connect-timeout 5 -o "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
+		curl -fsSL --connect-timeout 4 --max-time 25 -o "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
 	fi
 	if command -v wget >/dev/null 2>&1; then
 		wget -q -O "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
@@ -696,14 +766,27 @@ repair() {
 	# QWDTT_REPAIR_INSTALLER — полный адрес установщика. Нужен, пока новая версия
 	# ещё не опубликована: доустановка обязана уметь работать с кандидатом, иначе
 	# проверить её на живом роутере до публикации невозможно.
-	INS_URL="${QWDTT_REPAIR_INSTALLER:-$REPAIR_BASE/install.sh}"
-	echo "Беру установщик (в нём определение архитектуры и безопасное скачивание): $INS_URL"
-	if ! bootstrap_get "$INS" "$INS_URL"; then
-		echo "Не скачать установщик с $INS_URL — проверь связь:" >&2
-		echo "  wget -q -O /tmp/проба $REPAIR_BASE/VERSION_CLIENT; echo код=\$?" >&2
+	_got_ins=0
+	if [ -n "${QWDTT_REPAIR_INSTALLER:-}" ]; then
+		INS_URL="$QWDTT_REPAIR_INSTALLER"
+		echo "Беру установщик (в нём определение архитектуры и безопасное скачивание): $INS_URL"
+		if bootstrap_get "$INS" "$INS_URL" && head -1 "$INS" | grep -q '^#!'; then _got_ins=1; fi
+	else
+		for _rb in $(repair_bases); do
+			INS_URL="$_rb/install.sh"
+			echo "Беру установщик: $INS_URL"
+			if bootstrap_get "$INS" "$INS_URL" && head -1 "$INS" | grep -q '^#!'; then
+				REPAIR_BASE="$_rb"
+				_got_ins=1
+				break
+			fi
+			rm -f "$INS" 2>/dev/null || true
+		done
+	fi
+	if [ "$_got_ins" != 1 ]; then
+		echo "Не скачать установщик ни с одного источника ($(repair_bases)) — проверь связь или подними туннель." >&2
 		return 1
 	fi
-	head -1 "$INS" | grep -q '^#!' || { echo "install.sh пришёл не тот (нет шебанга)" >&2; return 1; }
 
 	# Подключаем и СРАЗУ снимаем set -e: установщик включает его для себя, а нам
 	# он оборвал бы обход списка на первом же «файла нет».
@@ -955,6 +1038,11 @@ ot_rci() {
 	if command -v timeout >/dev/null 2>&1; then timeout 5 wget -qO- "$OT_RCI" 2>/dev/null
 	else wget -qO- "$OT_RCI" 2>/dev/null; fi
 }
+ot_rci_all() {
+	_ora_u="${OT_RCI%/OpkgTun0}"
+	if command -v timeout >/dev/null 2>&1; then timeout 5 wget -qO- "$_ora_u" 2>/dev/null
+	else wget -qO- "$_ora_u" 2>/dev/null; fi
+}
 # Поле верхнего уровня ответа RCI (отступ ровно в два пробела — вложенные поля глубже).
 ot_pole() { printf '%s\n' "$1" | sed -n 's/^  "'"$2"'": "\([^"]*\)".*$/\1/p' | head -n 1; }
 ot_tun_ip() { ip -4 -o addr show dev "$OT_DEV" 2>/dev/null | awk '{split($4, a, "/"); print a[1]; exit}'; }
@@ -981,11 +1069,30 @@ ot_cmd() {
 # провайдер стоит на ~50000 и наши 1000 безопасны; у клиента 5a7581c1 провайдер на 700, и наши 1000 увели ВЕСЬ IPv4 в туннель
 # (default via 10.77.77.1 dev opkgtun0): русские сайты не открывались, скорость падала. Движок основную таблицу не трогает.
 # Поэтому приоритет подключения Meridian считаем от чужих: min(чужие ip global) − 100, но не больше 1000 и не меньше 1.
-ot_prio_drugih() { # минимальный `ip global` среди подключений, кроме нашего; пусто — других с ip global нет
-	ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} /^[ \t]+ip global [0-9]+/{ if (i != me) { n=$3+0; if (min == "" || n < min) min=n } } END{ if (min != "") print min }'
+ot_prio_drugih() { # минимальный `ip global` среди подключений, кроме нашего (running-config + RCI show/interface)
+	{
+		ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} /^[ \t]+ip global [0-9]+/{ if (i != me) print $3+0 }'
+		ot_rci_all | awk -v me="$OT_ID" '
+			/^  "[^"]+": \{/{
+				if (id != "" && id != me && g == 1 && pr > 0) print pr
+				id=$1; gsub(/^"|"[:,{]*$/, "", id); g=0; pr=0
+			}
+			/^    "global": true/{ g=1 }
+			/^    "priority": [0-9]+/{ v=$2; gsub(/[^0-9]/, "", v); pr=v+0 }
+			END{ if (id != "" && id != me && g == 1 && pr > 0) print pr }
+		'
+	} | awk 'NF && $1 ~ /^[0-9]+$/ && $1+0 > 0 { n=$1+0; if (min == "" || n < min) min=n } END{ if (min != "") print min }'
 }
-ot_prio_tekuschij() { # приоритет нашего подключения сейчас (пусто — не задан/нет подключения)
+ot_prio_tekuschij() { # приоритет нашего подключения сейчас (пусто — не задан / no ip global)
 	ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}'
+}
+ot_policy_ispolzuet() { # используется ли OpkgTun0 в пользовательской ip policy (permit global OpkgTun0)
+	ot_ndmc "show running-config" | awk -v me="$OT_ID" '
+		/^ip policy /{ p=1; next }
+		/^[^ \t!]/{ p=0 }
+		p && /^[ \t]+permit global / && $3 == me { found=1 }
+		END{ exit(found ? 0 : 1) }
+	'
 }
 ot_prio_celevoj() { # нужный приоритет; 1000, если чужих нет или прочитать не вышло (прежнее поведение)
 	_pc_p=$(ot_prio_drugih)
@@ -994,25 +1101,79 @@ ot_prio_celevoj() { # нужный приоритет; 1000, если чужих
 	echo "$_pc_t"
 }
 ot_default_na_tun() { ip route show default 2>/dev/null | grep -q "dev $OT_DEV"; } # основной выход ведёт в наш туннель
-ot_prio_proverka() { # понизить приоритет, если он выше нужного; убедиться, что основной выход ушёл из туннеля, иначе вернуть
+ot_wait_default_left() {
+	_wdl_max="${1:-6}"; _wdl_i=0
+	while ot_default_na_tun && [ "$_wdl_i" -lt "$_wdl_max" ]; do _wdl_i=$((_wdl_i + 1)); sleep 1; done
+	! ot_default_na_tun
+}
+ot_gw_route() { # 5.92: после no ip global прошивка убирает маршрут до шлюза туннеля из main — держим точечный /32-маршрут в dev $OT_DEV
+	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.77\.'; then
+		ip route replace 10.77.77.1/32 dev "$OT_DEV" 2>/dev/null || true
+	fi
+	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.78\.'; then
+		ip route replace 10.78.77.1/32 dev "$OT_DEV" 2>/dev/null || true
+	fi
+}
+ot_prio_proverka() { # убрать основной выход из туннеля: понизить ip global -> 1 -> no ip global (если не в ip policy); на высокий не откатывать
 	_pp_t=$(ot_prio_celevoj); _pp_c=$(ot_prio_tekuschij)
-	case "$_pp_c" in ''|*[!0-9]*) return 0 ;; esac
-	if [ "$_pp_c" -le "$_pp_t" ]; then
-		ot_default_na_tun && ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV, хотя приоритет $_pp_c не выше нужного ($_pp_t) — причина не в приоритете; пришлите: ip route show default; ndmc -c \"show running-config\""
-		return 0
-	fi
 	_pp_na=0; ot_default_na_tun && _pp_na=1
-	ot_say "приоритет $OT_ID $_pp_c выше нужного ($_pp_t): у провайдерского подключения он ниже или близок, и прошивка может сделать туннель основным выходом — понижаю до $_pp_t"
-	ot_cmd "interface $OT_ID ip global $_pp_t" || { ot_say "не удалось понизить приоритет — оставил $_pp_c"; return 0; }
-	_pp_k=0
-	while [ "$_pp_na" = 1 ] && ot_default_na_tun && [ "$_pp_k" -lt 10 ]; do _pp_k=$((_pp_k + 1)); sleep 1; done
-	if [ "$_pp_na" = 1 ] && ot_default_na_tun; then
-		ot_cmd "interface $OT_ID ip global $_pp_c"
-		ot_say "ОТКАТ: после понижения до $_pp_t основной выход всё равно ведёт на $OT_DEV — вернул $_pp_c; причина не в приоритете"
+	case "$_pp_c" in
+		''|*[!0-9]*)
+			ot_gw_route
+			[ "$_pp_na" = 1 ] && ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+			return 0
+			;;
+	esac
+	# Основной выход сейчас у провайдера — просто превентивно понижаем, если наш приоритет слишком высок.
+	if [ "$_pp_na" = 0 ]; then
+		[ "$_pp_c" -le "$_pp_t" ] && return 0
+		ot_say "приоритет $OT_ID $_pp_c выше нужного ($_pp_t): превентивно понижаю до $_pp_t, чтобы прошивка не сделала туннель основным выходом"
+		ot_cmd "interface $OT_ID ip global $_pp_t" || { ot_say "не удалось понизить приоритет — оставил $_pp_c"; return 0; }
+		[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+		ot_say "ГОТОВО: приоритет $OT_ID понижен до $_pp_t, основной выход остаётся у провайдера"
 		return 0
 	fi
-	[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
-	ot_say "ГОТОВО: приоритет $OT_ID понижен до $_pp_t, основной выход остаётся у провайдера"
+	# Основной выход ведёт на opkgtun0 (туннельная петля, часто при модеме + БС/Ping Check).
+	# Шаг 1: понизить до целевого (_pp_t), если текущий выше.
+	_pp_cur="$_pp_c"
+	if [ "$_pp_cur" -gt "$_pp_t" ]; then
+		ot_say "приоритет $OT_ID $_pp_cur выше нужного ($_pp_t): основной выход ведёт в туннель — понижаю до $_pp_t"
+		if ot_cmd "interface $OT_ID ip global $_pp_t"; then
+			_pp_cur="$_pp_t"
+			if ot_wait_default_left 6; then
+				[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+				ot_say "ГОТОВО: приоритет $OT_ID понижен до $_pp_t, основной выход вернулся к провайдеру"
+				return 0
+			fi
+		fi
+	fi
+	# Шаг 2: понизить до минимума (1), если ещё не 1.
+	if [ "$_pp_cur" -gt 1 ]; then
+		ot_say "основной выход всё ещё ведёт на $OT_DEV (приоритет $_pp_cur) — пробую минимальный приоритет 1"
+		if ot_cmd "interface $OT_ID ip global 1"; then
+			_pp_cur=1
+			if ot_wait_default_left 6; then
+				[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+				ot_say "ГОТОВО: приоритет $OT_ID понижен до 1, основной выход вернулся к провайдеру"
+				return 0
+			fi
+		fi
+	fi
+	# Шаг 3: даже при ip global 1 прошивка держит default на opkgtun0 (например Ping Check модема упал под БС).
+	# Если OpkgTun0 не используется в пользовательской ip policy — снимаем ip global целиком (разрывает петлю навсегда).
+	if ! ot_policy_ispolzuet; then
+		ot_say "основной выход остаётся на $OT_DEV даже при приоритете $_pp_cur (политики ip policy его не используют) — отключаю ip global на $OT_ID, чтобы исключить петлю"
+		if ot_cmd "interface $OT_ID no ip global"; then
+			ot_wait_default_left 8 || true
+			[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+			ot_gw_route
+			ot_say "ГОТОВО: ip global на $OT_ID отключён (основной выход возвращён провайдеру; маршруты Meridian работают штатно)"
+			return 0
+		fi
+	fi
+	# Пользовательская политика использует OpkgTun0 — на высокий $_pp_c НЕ откатываем, оставляем на минимальном $_pp_cur.
+	[ "$_pp_cur" != "$_pp_c" ] && { [ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"; }
+	ot_say "ВНИМАНИЕ: приоритет $OT_ID оставлен на $_pp_cur (используется в ip policy), но default всё ещё на $OT_DEV — отключите Ping Check на модеме/провайдере или проверьте Приоритеты подключений"
 	return 0
 }
 
@@ -1179,7 +1340,11 @@ opkgtun() {
 		ot_gotovo "$_ot_r" || _ot_ok=0
 	fi
 	if [ "$_ot_ok" = 1 ]; then
-		[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+		if ot_default_na_tun; then
+			ot_prio_proverka
+		else
+			[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save"
+		fi
 		ot_say "ГОТОВО: подключение $OT_ID поднято (link=up, connected=yes), настройки сохранены"
 		return 0
 	fi
@@ -1251,6 +1416,9 @@ transport_perezapusk() {
 # отказный/пустой ответ — ничего не меняем; не чаще раза в 10 минут (--force снимает); замок; после смены ждём «Авторизован» от клиента,
 # иначе возвращаем прежние PEER/RAW_PEER и перезапускаем.
 PEER_APIS="${QWDTT_PEER_APIS:-https://cdn.jincomputers.win https://api-ru.meridianvpn.org https://api-fr.meridianvpn.org}"
+# Встроенный подписанный каталог catalog-v1.json (sequence=1, kid=catalog-signing-key-1) —
+# резервный список входов при недоступности внешнего API /v1/params.
+CATALOG_V1_HOSTS="${QWDTT_CATALOG_HOSTS:-62.76.231.231 31.76.11.41 193.47.42.65 138.124.78.252}"
 PEER_API_PIN="${QWDTT_PEER_PIN:-sha256//bYxJBY7Uhz34CkyyssvHci+ihjsypwu//acXo1fsIbw=}"
 PEER_STAMP="${QWDTT_PEER_STAMP:-/opt/var/run/qwdtt-peer-refresh.stamp}"
 PEER_LOCK="${QWDTT_PEER_LOCK:-${RUNTMP:-/tmp/qwdtt-run}/peer-refresh.lock}"
@@ -1364,6 +1532,10 @@ peer_cmd() {
 	_pr_host=""
 	if _pb=$(peer_origin) && _pr_body=$(peer_http "$_pb" params); then
 		_pr_host=$(printf '%s\n' "$_pr_body" | peer_answer params) || _pr_host=""
+	fi
+	if [ -z "$_pr_host" ] && [ -n "${CATALOG_V1_HOSTS:-}" ]; then
+		_pr_host=$(set -- $CATALOG_V1_HOSTS; echo "${1:-}")
+		[ -n "$_pr_host" ] && peer_say "API недоступен — использую встроенный catalog-v1.json ($_pr_host)"
 	fi
 	[ -n "$_pr_host" ] || { peer_say "API не дал вход (нет ответа или отказ) — адрес входа не меняю"; return 1; }
 	case "$_pr_host" in ''|*[!A-Za-z0-9.-]*|-*|.*) peer_say "API прислал странный адрес входа — не меняю"; return 1 ;; esac
