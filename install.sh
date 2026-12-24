@@ -6569,4 +6569,40 @@ else
     fi
     QWDTT_VERBOSE=1 say "Необязательный этап VK Teams не пройден, стандартная установка сохранена."
 fi
+
+install_kmod_entware() {
+    [ "${PLATFORM:-}" = "entware" ] || return 0
+    [ "${QWDTT_SKIP_KMOD:-0}" = "1" ] && return 0
+    case "${ARCH:-}" in mipsle|arm64) ;; *) return 0 ;; esac
+    etap "Ставлю режим ядра (если поддерживается моделью)…"
+    _kmod_base=""
+    _kmod_tmp="/tmp/meridian-kmod-park.$$.sh"
+    for _kb in $BASE_URLS; do
+        if wget -qO "$_kmod_tmp" "$_kb/kmod/ustanovka-kmod-park.sh" 2>/dev/null && [ -s "$_kmod_tmp" ]; then
+            _kmod_base="$_kb/kmod"
+            break
+        fi
+        rm -f "$_kmod_tmp"
+    done
+    [ -n "$_kmod_base" ] || { say "Режим ядра: установщик недоступен, остаётся штатный клиент."; return 0; }
+    if sh "$_kmod_tmp" "$_kmod_base" >/dev/null 2>&1; then
+        rm -f "$_kmod_tmp"
+        say "Режим ядра (v2) установлен."
+        _kmod3_tmp="/tmp/meridian-kmod-v3.$$.sh"
+        if wget -qO "$_kmod3_tmp" "$_kmod_base/ustanovka-kmod-v3.sh" 2>/dev/null && [ -s "$_kmod3_tmp" ]; then
+            if sh "$_kmod3_tmp" "$_kmod_base" >/dev/null 2>&1; then
+                QWDTT_VERBOSE=1 say "Режим ядра (v3) активирован."
+            else
+                QWDTT_VERBOSE=1 say "Режим ядра (v2) активен; переход на v3 пропущен."
+            fi
+        fi
+        rm -f "$_kmod3_tmp"
+    else
+        rm -f "$_kmod_tmp"
+        say "Режим ядра для этой модели/ядра не активирован — остаётся штатный клиент."
+    fi
+    return 0
+}
+install_kmod_entware
+
 QWDTT_VERBOSE=1 say "Готово. Установка Meridian завершена."
