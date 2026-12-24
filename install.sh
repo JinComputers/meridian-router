@@ -4026,7 +4026,16 @@ klyuch_pri_nalichnom_konfige() {
 setup_config() {
 	if [ -f "$CONF_FILE" ] && [ -z "${RECONFIG:-}" ]; then
 		say "Конфиг уже есть (перезаписать: RECONFIG=1 sh install.sh)"
+		# При обновлении всегда обновляем адреса выведенных входов и подтягиваем свежий PEER из API,
+		# не трогая ключ, DEVICE_ID, комнаты и пользовательские настройки.
+		if grep -Eq '^(PEER|RAW_PEER)=.*(62\.76\.231\.231|31\.76\.11\.41)' "$CONF_FILE" 2>/dev/null; then
+			sed -i -E '/^(PEER|RAW_PEER)=/{s/62\.76\.231\.231/31.77.8.233/g; s/31\.76\.11\.41/31.77.8.233/g}' "$CONF_FILE" 2>/dev/null || true
+			etap "Вход обновлён: выведенный адрес заменён на 31.77.8.233"
+		fi
 		klyuch_pri_nalichnom_konfige
+		if [ -x /opt/bin/meridian-ctl ]; then
+			/opt/bin/meridian-ctl peer refresh --force >/dev/null 2>&1 || true
+		fi
 		return
 	fi
 	# Источник каждого значения запоминаем ДО подстановки: после неё «пришло из
@@ -4047,8 +4056,7 @@ setup_config() {
 	# «задано пустым». Разница видна на PEER: с `-` пустой VSHITO_PEER затёр бы
 	# боевое умолчание, и клиент получил бы конфиг без адреса сервера —
 	# установка «успешна», туннель не поднимается никогда.
-	_def_gateway=62.76.231.231:56000
-	if [ "$MERIDIAN_INSTALLED_CLIENT" = 4.3.29.3 ]; then _def_gateway=31.77.8.233:56000; fi
+	_def_gateway=31.77.8.233:56000
 	PEER="${PEER:-${VSHITO_PEER:-$_def_gateway}}"
 	PASSWORD="${PASSWORD:-${VSHITO_PASSWORD:-}}"
 	VK_HASHES="${VK_HASHES:-${VSHITO_VK_HASHES:-}}"
