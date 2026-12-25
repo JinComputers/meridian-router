@@ -108,6 +108,9 @@ if [ -z "${QWDTT_INSTALL_SOURCE_ONLY:-}" ]; then
         esac
     done
     # 5.91 (Этап 2 — установка под БС): поддержка --offline [папка|архив.tar.gz] и --mirror <URL>.
+    [ -n "${MERIDIAN_OFFLINE:-}" ] && [ -z "${QWDTT_OFFLINE:-}" ] && QWDTT_OFFLINE="$MERIDIAN_OFFLINE"
+    [ -n "${MERIDIAN_MIRROR_URL:-}" ] && [ -z "${QWDTT_MIRROR_URL:-}" ] && QWDTT_MIRROR_URL="$MERIDIAN_MIRROR_URL"
+    [ -n "${MERIDIAN_CHANNEL+SET}" ] && [ -z "${QWDTT_CHANNEL+SET}" ] && QWDTT_CHANNEL="$MERIDIAN_CHANNEL"
     _m_next=""
     for _m_arg do
         if [ "$_m_next" = "offline" ]; then
@@ -169,7 +172,7 @@ if [ -z "${QWDTT_INSTALL_SOURCE_ONLY:-}" ]; then
     fi
 fi
 # ============================================================
-#  qwdtt installer  —  Keenetic (Entware) + OpenWRT
+#  Meridian installer  —  Keenetic (Entware) + OpenWRT
 #  Автоопределение архитектуры, установка, init.d автозапуск.
 # ============================================================
 #
@@ -242,14 +245,14 @@ VSHITO_VK_HASHES=""
 QWDTT_CHANNEL="${QWDTT_CHANNEL:-bin}"
 case "$QWDTT_CHANNEL" in
 	bin|beta) ;;
-	*) echo "ОТКАЗ: QWDTT_CHANNEL='$QWDTT_CHANNEL' неизвестен. Можно: bin, beta" >&2; exit 1 ;;
+	*) echo "ОТКАЗ: MERIDIAN_CHANNEL='$QWDTT_CHANNEL' неизвестен. Можно: bin, beta" >&2; exit 1 ;;
 esac
 # ЭКСПОРТ — ОБЯЗАТЕЛЕН. 22.09.2026, живой случай (тестировщик 2): install.sh
 # ЗНАЛ QWDTT_CHANNEL=beta, а ustanovka-dns.sh (вызывается ниже, ОТДЕЛЬНЫМ
 # процессом через `sh "$DNS_INSTALLER"`) канал не получал вовсе — обычная
 # shell-переменная не переживает границу процесса, только ЭКСПОРТИРОВАННАЯ.
 # Шаг DNS беты молча ставил ПРОД (meridian-dns 0.16 вместо 0.35 из беты).
-export QWDTT_CHANNEL
+MERIDIAN_CHANNEL="$QWDTT_CHANNEL"; export QWDTT_CHANNEL MERIDIAN_CHANNEL
 
 PUBLIC_BASE_URL="${QWDTT_PUBLIC_BASE_URL-http://138.124.78.252:8080/$QWDTT_CHANNEL}"
 

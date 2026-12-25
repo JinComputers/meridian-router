@@ -506,7 +506,7 @@ else
     if [ -n "$_dns" ]; then
       say "Посмотреть, что можно снять:  sh $_dns --chto-snyat"
     else
-      say "Посмотреть, что можно снять:  /opt/bin/qwdtt-ctl cleanup --list"
+      say "Посмотреть, что можно снять:  /opt/bin/meridian-ctl cleanup --list"
     fi
     rm -rf "$T"; exit 1
   fi

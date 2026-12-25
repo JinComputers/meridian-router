@@ -20,7 +20,7 @@ main() {
 	if [ -d "$R/opt/etc/init.d" ] && { [ -d "$R/opt/etc/qwdtt" ] || [ -d "$R/opt/etc/meridian" ]; }; then P=entware
 	elif [ -d "$R/etc/qwdtt" ] || [ -x "$R/etc/init.d/qwdtt" ] || [ -d "$R/etc/meridian" ]; then P=openwrt
 	elif [ -d "$R/opt/etc/init.d" ]; then P=entware
-	else say "Meridian на этом роутере не найден (нет ни /opt/etc/qwdtt, ни /etc/qwdtt). Ничего не делаю."; return 0
+	else say "Meridian на этом роутере не найден (нет ни /opt/etc/meridian, ни /etc/meridian). Ничего не делаю."; return 0
 	fi
 	say "платформа: $P"
 

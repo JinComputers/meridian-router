@@ -31,15 +31,16 @@
 # явно передал переменную и передал её пустой. Отказ, а не тихий прод —
 # ровно то, что случилось у тестировщика 2. Различить «не задан» и «задан
 # пустым» приёмом ${VAR+SET} (POSIX): пустая строка — SET, отсутствие — нет.
+[ -n "${MERIDIAN_CHANNEL+SET}" ] && [ -z "${QWDTT_CHANNEL+SET}" ] && QWDTT_CHANNEL="$MERIDIAN_CHANNEL"
 if [ -z "${QWDTT_CHANNEL+SET}" ]; then
   QWDTT_CHANNEL=bin
 elif [ -z "$QWDTT_CHANNEL" ]; then
-  echo "[meridian-dns] ОТКАЗ: QWDTT_CHANNEL задан ПУСТЫМ — канал потерялся по дороге, это не настоящее умолчание. Останавливаюсь, не тяну боевое вместо ожидаемого канала." >&2
+  echo "[meridian-dns] ОТКАЗ: MERIDIAN_CHANNEL задан ПУСТЫМ — канал потерялся по дороге, это не настоящее умолчание. Останавливаюсь, не тяну боевое вместо ожидаемого канала." >&2
   exit 1
 fi
 case "$QWDTT_CHANNEL" in
   bin|beta) ;;
-  *) echo "[meridian-dns] ОТКАЗ: QWDTT_CHANNEL='$QWDTT_CHANNEL' неизвестен. Можно: bin, beta" >&2; exit 1 ;;
+  *) echo "[meridian-dns] ОТКАЗ: MERIDIAN_CHANNEL='$QWDTT_CHANNEL' неизвестен. Можно: bin, beta" >&2; exit 1 ;;
 esac
 # local_ipv4/same_net16/BASE_LIST — ТЕМ ЖЕ приёмом, что build_base_urls() в
 # install.sh (22.09.2026, живой случай): у владельца провайдер режет НОВЫЕ

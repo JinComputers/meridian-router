@@ -34,15 +34,16 @@
 # приёмке правила снимаем руками и зовём крючок — правил должно стать снова 2.
 
 # ---------- КАНАЛ И ИСТОЧНИКИ — тем же приёмом, что ustanovka-dns.sh ----------
+[ -n "${MERIDIAN_CHANNEL+SET}" ] && [ -z "${QWDTT_CHANNEL+SET}" ] && QWDTT_CHANNEL="$MERIDIAN_CHANNEL"
 if [ -z "${QWDTT_CHANNEL+SET}" ]; then
   QWDTT_CHANNEL=bin
 elif [ -z "$QWDTT_CHANNEL" ]; then
-  echo "[antidpi] ОТКАЗ: QWDTT_CHANNEL задан ПУСТЫМ — канал потерялся по дороге. Ничего не тронуто." >&2
+  echo "[antidpi] ОТКАЗ: MERIDIAN_CHANNEL задан ПУСТЫМ — канал потерялся по дороге. Ничего не тронуто." >&2
   exit 1
 fi
 case "$QWDTT_CHANNEL" in
   bin|beta) ;;
-  *) echo "[antidpi] ОТКАЗ: QWDTT_CHANNEL='$QWDTT_CHANNEL' неизвестен. Можно: bin, beta" >&2; exit 1 ;;
+  *) echo "[antidpi] ОТКАЗ: MERIDIAN_CHANNEL='$QWDTT_CHANNEL' неизвестен. Можно: bin, beta" >&2; exit 1 ;;
 esac
 # PATH: в пайпе/ssh-оболочке Keenetic в нём может не быть /opt/sbin и /sbin — там iptables/ip/nfqws.
 # 02.10.2026, живой случай у клиента: «нет iptables» при том, что команда есть в /opt/sbin.
