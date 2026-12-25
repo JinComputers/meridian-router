@@ -1,6 +1,6 @@
 #!/bin/sh
 [ -n "$MERIDIAN_ROUTE_STATUS_PROFILE" ] && echo "status_profile: -2_script_top $(awk '{print $1}' /proc/uptime 2>/dev/null)" >&2
-VERSION="1.124"
+VERSION="1.125"
 if [ -f "/opt/etc/meridian/meridian.conf" ] && { [ ! -f "/opt/etc/qwdtt/qwdtt.conf" ] || [ "/opt/etc/meridian/meridian.conf" -ef "/opt/etc/qwdtt/qwdtt.conf" ]; }; then
 	MR_ETCDIR="/opt/etc/meridian"; MR_CONFNAME="meridian.conf"
 elif [ -f "$MR_ETCDIR/qwdtt.conf" ] || [ -d "/opt/etc/qwdtt" ]; then
@@ -1314,23 +1314,41 @@ router_perf_tune() {
 	_rpt_set /proc/sys/net/core/wmem_default "$_rpt_def"
 	_rpt_set /proc/sys/net/core/netdev_max_backlog "$_rpt_bl"
 	[ -w /proc/sys/net/ipv4/tcp_slow_start_after_idle ] && printf '0\n' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
+	[ -w /proc/sys/net/ipv4/tcp_mtu_probing ] && printf '1\n' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
 	_rpt_t=$(tun_name 2>/dev/null)
 	if [ -n "$_rpt_t" ] && [ -d "/sys/class/net/$_rpt_t" ]; then
 		_rpt_q=$(cat "/sys/class/net/$_rpt_t/tx_queue_len" 2>/dev/null)
 		case "$_rpt_q" in ''|*[!0-9]*) _rpt_q=500 ;; esac
 		[ "$_rpt_q" -lt 500 ] && { ip link set dev "$_rpt_t" txqueuelen 500 2>/dev/null || ip link set dev "$_rpt_t" qlen 500 2>/dev/null || true; }
+		_rpt_ncpu=0
+		for _c in /sys/devices/system/cpu/cpu[0-9]*; do [ -d "$_c" ] && _rpt_ncpu=$((_rpt_ncpu + 1)); done
+		if [ "$_rpt_ncpu" -ge 2 ]; then
+			[ "$_rpt_ncpu" -gt 8 ] && _rpt_ncpu=8
+			_rpt_mask=$(printf '%x' $(( (1 << _rpt_ncpu) - 1 )) 2>/dev/null)
+			if [ -n "$_rpt_mask" ]; then
+				for _rq in "/sys/class/net/$_rpt_t"/queues/rx-*/rps_cpus; do
+					[ -w "$_rq" ] && printf '%s\n' "$_rpt_mask" > "$_rq" 2>/dev/null || true
+				done
+				_rpt_set /proc/sys/net/core/rps_sock_flow_entries 4096
+				for _rf in "/sys/class/net/$_rpt_t"/queues/rx-*/rps_flow_cnt; do
+					[ -w "$_rf" ] && _rpt_set "$_rf" 4096
+				done
+			fi
+		fi
 	fi
-	if [ -d /opt/etc/init.d ] && [ ! -f /opt/etc/init.d/S90meridian-perf ]; then
+	if [ -d /opt/etc/init.d ] && { [ ! -f /opt/etc/init.d/S90meridian-perf ] || ! grep -q tcp_mtu_probing /opt/etc/init.d/S90meridian-perf 2>/dev/null; }; then
 		cat > /opt/etc/init.d/S90meridian-perf <<EOF
 #!/bin/sh
 for p in /proc/sys/net/core/rmem_max /proc/sys/net/core/wmem_max; do [ -w "\$p" ] && echo $_rpt_max > "\$p" 2>/dev/null; done
 for p in /proc/sys/net/core/rmem_default /proc/sys/net/core/wmem_default; do [ -w "\$p" ] && echo $_rpt_def > "\$p" 2>/dev/null; done
 [ -w /proc/sys/net/core/netdev_max_backlog ] && echo $_rpt_bl > /proc/sys/net/core/netdev_max_backlog 2>/dev/null
 [ -w /proc/sys/net/ipv4/tcp_slow_start_after_idle ] && echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_mtu_probing ] && echo 1 > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null
+[ -w /proc/sys/net/core/rps_sock_flow_entries ] && echo 4096 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null
 exit 0
 EOF
 		chmod 755 /opt/etc/init.d/S90meridian-perf 2>/dev/null || true
-	elif [ -d /etc/sysctl.d ] && [ ! -f /etc/sysctl.d/99-meridian-router-perf.conf ]; then
+	elif [ -d /etc/sysctl.d ] && { [ ! -f /etc/sysctl.d/99-meridian-router-perf.conf ] || ! grep -q tcp_mtu_probing /etc/sysctl.d/99-meridian-router-perf.conf 2>/dev/null; }; then
 		cat > /etc/sysctl.d/99-meridian-router-perf.conf <<EOF
 net.core.rmem_max = $_rpt_max
 net.core.wmem_max = $_rpt_max
@@ -1338,6 +1356,8 @@ net.core.rmem_default = $_rpt_def
 net.core.wmem_default = $_rpt_def
 net.core.netdev_max_backlog = $_rpt_bl
 net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_mtu_probing = 1
+net.core.rps_sock_flow_entries = 4096
 EOF
 	fi
 }

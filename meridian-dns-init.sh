@@ -45,7 +45,7 @@ PROC_ROOT="${MERIDIAN_DNS_PROC_ROOT:-/proc}"
 # запуске: «fatal error: runtime: out of memory» в schedinit. Ограничиваем сборщик мусора; заданное человеком не трогаем.
 _mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null); case "$_mem_kb" in ''|*[!0-9]*) _mem_kb=0 ;; esac
 ENVPFX=""
-if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 200000 ]; then
+if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 300000 ]; then
     [ -n "${GOGC:-}" ] || export GOGC=50
     [ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=10MiB
     ENVPFX="GOGC=$GOGC GOMEMLIMIT=$GOMEMLIMIT "
