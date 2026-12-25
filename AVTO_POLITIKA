@@ -1,1 +1,1 @@
-ring=100;freeze=0;urgent=0;core=1;owrt=all;kmod=all;kmodsha=5f10cfb5f272ff04fa22037c3626c8bb6cf2d0a985f198eca764f860a969b107;kmod3sha=1813146691aec1b7308438464fc869eb12d6ff98edc1674e620087711c1a7308;entware_kit=4.3.34
+ring=100;freeze=0;urgent=0;core=1;owrt=all;kmod=all;kmodsha=85b35cf5efcf1ea7a818fec6ba4fb9b30cbe94acc56e1b0e6e1711781aa256fc;kmod3sha=81fe740e1d1183391e7956fd8fb8d64c758405d10c5c34fc7ca2956eccfe5b50;entware_kit=4.3.34
