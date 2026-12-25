@@ -17,9 +17,13 @@
 # запуске: «fatal error: runtime: out of memory» в schedinit. Ограничиваем сборщик мусора; заданное человеком не трогаем.
 _mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null); case "$_mem_kb" in ''|*[!0-9]*) _mem_kb=0 ;; esac
 ENVPFX=""
-if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 200000 ]; then
+if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 300000 ]; then
     [ -n "${GOGC:-}" ] || export GOGC=50
-    [ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=6MiB
+    if [ "$_mem_kb" -lt 200000 ]; then
+        [ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=6MiB
+    else
+        [ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=8MiB
+    fi
     ENVPFX="GOGC=$GOGC GOMEMLIMIT=$GOMEMLIMIT "
 fi
 BIN=${MERIDIAN_ANTIDPI_BIN:-/opt/bin/meridian-antidpi}
@@ -39,7 +43,7 @@ NFQ_UDP_PORTS="443,590:600,1400,3478:3481,5349,19294:19344"
 # на месте, но правило с -m multiport не встаёт («No chain/target/match»), и анти-DPI молча не получает трафик
 # (замерено на HERO). Грузим нужное сами: modprobe, а нет его — insmod из /lib/modules.
 zagruzit_moduli() {
-	for _m in xt_multiport xt_mark xt_connbytes xt_length xt_NFQUEUE nfnetlink_queue; do
+	for _m in xt_multiport xt_mark xt_connmark xt_connbytes xt_length xt_NFQUEUE nfnetlink_queue; do
 		grep -q "^$_m " /proc/modules 2>/dev/null && continue
 		modprobe "$_m" 2>/dev/null || insmod "/lib/modules/$(uname -r)/$_m.ko" 2>/dev/null || true
 	done
@@ -52,17 +56,24 @@ zagruzit_moduli() {
 CB="-m connbytes --connbytes 1:12 --connbytes-dir original --connbytes-mode packets"
 # Пропускаем пустые TCP SYN/ACK/FIN мимо Netlink-очереди прямо в ядре (xt_length).
 TCPLEN="-m length --length 65:65535"
+# Пропускаем уже проверенные потоки (бит 0x20000000 в CONNMARK) мимо NFQUEUE сразу в аппаратный fastnat.
+CM_SKIP="-m connmark ! --mark 0x20000000/0x20000000"
 # UDP: окно с 0-го пакета (19.10.2026, anti-DPI 2.4.0): при 1:12 первый пакет потока в очередь не попадал, подмена QUIC Initial опаздывала. TCP остаётся 1:12.
 CB0="-m connbytes --connbytes 0:12 --connbytes-dir original --connbytes-mode packets"
 r_tcp() { iptables -t mangle "$1" FORWARD -p tcp -m mark ! --mark "$NFQ_MARK" -m multiport --dports "$NFQ_TCP_PORTS" $2 -j NFQUEUE --queue-num 500 --queue-bypass; }
 r_udp() { iptables -t mangle "$1" FORWARD -p udp -m mark ! --mark "$NFQ_MARK" -m multiport --dports "$NFQ_UDP_PORTS" $2 -j NFQUEUE --queue-num 500 --queue-bypass; }
+r_save() { iptables -t mangle "$1" FORWARD -m mark --mark 0x20000000/0x20000000 -j CONNMARK --set-xmark 0x20000000/0x20000000; }
 nashih() { iptables -t mangle -S FORWARD 2>/dev/null | grep -c -- '--queue-num 500' ; }
 
 add_rules() {
 	zagruzit_moduli
 	# ДУБЛИ (06.10): на HERO за сутки правил стало 5 — повторный start/rules и прежний вид правил -C не ловит.
 	# Ровно два наших правила нужного вида — ничего не делаем; иначе снимаем все queue-num 500 и ставим заново.
-	if [ "$(nashih)" = 2 ] && r_udp -C "$CB0" 2>/dev/null && { r_tcp -C "$CB $TCPLEN" 2>/dev/null || r_tcp -C "$CB" 2>/dev/null; }; then return 0; fi
+	if [ "$(nashih)" = 2 ] && r_tcp -C "$CM_SKIP $CB $TCPLEN" 2>/dev/null && r_udp -C "$CM_SKIP $CB0" 2>/dev/null && r_save -C 2>/dev/null; then return 0; fi
+	remove_rules
+	if r_tcp -A "$CM_SKIP $CB $TCPLEN" 2>/dev/null && r_udp -A "$CM_SKIP $CB0" 2>/dev/null && r_save -A 2>/dev/null; then
+		return 0
+	fi
 	remove_rules
 	if r_tcp -A "$CB $TCPLEN" 2>/dev/null; then
 		r_udp -A "$CB0" 2>/dev/null || { r_tcp -D "$CB $TCPLEN" 2>/dev/null; r_tcp -A ""; r_udp -A ""; }
@@ -82,13 +93,20 @@ remove_rules() {
 		eval iptables -t mangle $_r 2>/dev/null || break
 		_i=$((_i + 1))
 	done
+	_j=0
+	while r_save -D 2>/dev/null && [ "$_j" -lt 10 ]; do _j=$((_j + 1)); done
 }
 
 pids() { pidof meridian-antidpi 2>/dev/null; }
 
 white_mode_active() {
- _m=$(grep -E '^mode=' "$MODE_STATE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '\r')
- [ "$_m" = white ]
+ for _sf in "$MODE_STATE" /opt/etc/meridian/meridian-route.state /opt/etc/qwdtt/meridian-route.state; do
+  [ -r "$_sf" ] || continue
+  _m=$(grep -E '^mode=' "$_sf" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '\r')
+  [ "$_m" = white ] && return 0
+  [ -n "$_m" ] && return 1
+ done
+ return 1
 }
 
 all_groups_off() {

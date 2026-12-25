@@ -17,9 +17,13 @@ a0_is_panel() { [ "$1" = "$BIN" ] || [ "$1" = /opt/bin/qwdtt-web ] || [ "$1" = /
 # GOGC=50 (сборщик мусора чаще) и мягкий потолок GOMEMLIMIT. Если человек задал свои значения — не трогаем.
 _mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)
 case "$_mem_kb" in ''|*[!0-9]*) _mem_kb=0 ;; esac
-if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 200000 ]; then
+if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 300000 ]; then
 	[ -n "${GOGC:-}" ] || export GOGC=50
-	[ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=10MiB
+	if [ "$_mem_kb" -lt 200000 ]; then
+		[ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=10MiB
+	else
+		[ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=12MiB
+	fi
 fi
 LOG="${QWDTT_WEB_LOG:-/opt/var/log/qwdtt-web.log}"
 PIDF="${QWDTT_WEB_PIDF:-/opt/var/run/qwdtt-web.pid}"
