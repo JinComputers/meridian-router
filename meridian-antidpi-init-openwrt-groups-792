@@ -16,6 +16,11 @@ NFT=${MERIDIAN_ANTIDPI_NFT:-/etc/meridian-antidpi/antidpi.nft}
 QUEUE=301
 GROUPSF=${MERIDIAN_ANTIDPI_GROUPS:-/etc/meridian-antidpi/groups}
 AUTOPAUSE=${MERIDIAN_ANTIDPI_AUTOPAUSE:-$(dirname "$GROUPSF")/all-groups-paused}
+WHITEPAUSE=${MERIDIAN_ANTIDPI_WHITEPAUSE:-$(dirname "$GROUPSF")/white-mode-paused}
+MODE_STATE=${MERIDIAN_MODE_STATE:-/etc/qwdtt/meridian-mode.state}
+white_mode_active() {
+ [ -f "$MODE_STATE" ] && [ "$(tr -d ' \t\r\n' < "$MODE_STATE" 2>/dev/null)" = white ]
+}
 all_groups_off() {
  for _g in youtube discord cloudflare other social; do
   _v=$(grep -E "^$_g=" "$GROUPSF" 2>/dev/null | tail -1 | cut -d= -f2)
@@ -25,13 +30,27 @@ all_groups_off() {
 }
 
 start_service() {
- if all_groups_off; then
-  mkdir -p "$(dirname "$AUTOPAUSE")" || return 1
-  (umask 077; : > "$AUTOPAUSE") || return 1
+ if white_mode_active; then
+  if ! all_groups_off; then
+   mkdir -p "$(dirname "$WHITEPAUSE")" || return 1
+   (umask 077; : > "$WHITEPAUSE") || return 1
+  fi
   _tables=$(nft list tables 2>/dev/null) || return 1
   if echo "$_tables" | grep -q '^table inet meridian_antidpi$'; then
    nft delete table inet meridian_antidpi || return 1
   fi
+  rm -f /var/run/meridian-antidpi.status
+  return 0
+ fi
+ if all_groups_off; then
+  mkdir -p "$(dirname "$AUTOPAUSE")" || return 1
+  (umask 077; : > "$AUTOPAUSE") || return 1
+  rm -f "$WHITEPAUSE"
+  _tables=$(nft list tables 2>/dev/null) || return 1
+  if echo "$_tables" | grep -q '^table inet meridian_antidpi$'; then
+   nft delete table inet meridian_antidpi || return 1
+  fi
+  rm -f /var/run/meridian-antidpi.status
   return 0
  fi
 	[ -x "$BIN" ] || { echo "нет $BIN"; return 1; }
@@ -47,7 +66,7 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
-    rm -f "$AUTOPAUSE"
+    rm -f "$AUTOPAUSE" "$WHITEPAUSE"
 }
 
 stop_service() {

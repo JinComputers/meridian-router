@@ -65,6 +65,8 @@ MARK=0x1c9
 MASK=0x1ff
 SELF=${MERIDIAN_MODE_SELF:-/usr/sbin/meridian-mode}
 [ -x "$SELF" ] || SELF=$0
+ANTIDPI_CTL=${MERIDIAN_ANTIDPI_CTL:-/usr/sbin/meridian-antidpi-ctl}
+ANTIDPI_INIT=${MERIDIAN_ANTIDPI_INIT:-/etc/init.d/meridian-antidpi}
 
 say() { echo "$*"; }
 loger() { logger -t meridian-mode "$*" 2>/dev/null; }
@@ -342,6 +344,22 @@ apply_file() {
 	return 0
 }
 
+antidpi_sync_mode() {
+	_am=$1
+	if [ "$_am" = "white" ]; then
+		if [ -x "$ANTIDPI_CTL" ]; then
+			"$ANTIDPI_CTL" white-pause >/dev/null 2>&1 || "$ANTIDPI_CTL" off >/dev/null 2>&1 || true
+		elif [ -x "$ANTIDPI_INIT" ]; then
+			"$ANTIDPI_INIT" stop >/dev/null 2>&1 || true
+		fi
+		nft delete table inet meridian_antidpi 2>/dev/null || true
+	else
+		if [ -x "$ANTIDPI_CTL" ]; then
+			"$ANTIDPI_CTL" white-resume >/dev/null 2>&1 || true
+		fi
+	fi
+}
+
 watchdog_stop() {
 	if [ -f "$WDPID" ]; then
 		_p=$(cat "$WDPID" 2>/dev/null)
@@ -380,6 +398,7 @@ do_switch() {
 		fi
 	fi
 	echo "$_mode" > "$STATE"
+	antidpi_sync_mode "$_mode"
 	return 0
 }
 
