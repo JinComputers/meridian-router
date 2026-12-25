@@ -21,7 +21,7 @@ table inet meridian_antidpi {
 		meta mark & 0x40000000 == 0x40000000 counter return comment "свои пакеты движка"
 		iifname != "br-lan" return
 		oifname { "br-lan", "lo", "meridian" } return
-		meta nfproto ipv4 tcp dport { 80, 443, 1984, 2053, 2083, 2087, 2096, 5222, 8443 } ct original packets 1-15 counter queue num 301 bypass comment "antidpi_tcp"
+		meta nfproto ipv4 tcp dport { 80, 443, 1984, 2053, 2083, 2087, 2096, 5222, 8443 } ip length >= 65 ct original packets 1-15 counter queue num 301 bypass comment "antidpi_tcp"
 		meta nfproto ipv4 udp dport { 443, 590-600, 1400, 3478-3481, 5349, 19294-19344, 49152-65535 } ct original packets 1-15 counter queue num 301 bypass comment "antidpi_udp"
 	}
 

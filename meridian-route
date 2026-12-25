@@ -1,6 +1,6 @@
 #!/bin/sh
 [ -n "$MERIDIAN_ROUTE_STATUS_PROFILE" ] && echo "status_profile: -2_script_top $(awk '{print $1}' /proc/uptime 2>/dev/null)" >&2
-VERSION="1.123"
+VERSION="1.124"
 if [ -f "/opt/etc/meridian/meridian.conf" ] && { [ ! -f "/opt/etc/qwdtt/qwdtt.conf" ] || [ "/opt/etc/meridian/meridian.conf" -ef "/opt/etc/qwdtt/qwdtt.conf" ]; }; then
 	MR_ETCDIR="/opt/etc/meridian"; MR_CONFNAME="meridian.conf"
 elif [ -f "$MR_ETCDIR/qwdtt.conf" ] || [ -d "/opt/etc/qwdtt" ]; then
@@ -1318,7 +1318,7 @@ router_perf_tune() {
 	if [ -n "$_rpt_t" ] && [ -d "/sys/class/net/$_rpt_t" ]; then
 		_rpt_q=$(cat "/sys/class/net/$_rpt_t/tx_queue_len" 2>/dev/null)
 		case "$_rpt_q" in ''|*[!0-9]*) _rpt_q=500 ;; esac
-		[ "$_rpt_q" -lt 500 ] && ip link set dev "$_rpt_t" txqueuelen 500 2>/dev/null || true
+		[ "$_rpt_q" -lt 500 ] && { ip link set dev "$_rpt_t" txqueuelen 500 2>/dev/null || ip link set dev "$_rpt_t" qlen 500 2>/dev/null || true; }
 	fi
 	if [ -d /opt/etc/init.d ] && [ ! -f /opt/etc/init.d/S90meridian-perf ]; then
 		cat > /opt/etc/init.d/S90meridian-perf <<EOF
@@ -4297,6 +4297,16 @@ rules_apply() {
 		1) ipt -I "$CH_MARK" 1 -m conntrack --ctdir REPLY -j RETURN && RC=1 ;;
 		2) UNSURE=1 ;;
 	esac
+	if [ ! -r /proc/net/ip_tables_matches ] || grep -qx connmark /proc/net/ip_tables_matches 2>/dev/null; then
+		_ra_check "$_fm" ipt_check "$CH_MARK" -m conntrack --ctstate RELATED,ESTABLISHED -m connmark --mark "$MARK/$MASK" -j MARK --set-xmark "$MARK/$MASK"; case $? in
+			1) ipt -I "$CH_MARK" 2 -m conntrack --ctstate RELATED,ESTABLISHED -m connmark --mark "$MARK/$MASK" -j MARK --set-xmark "$MARK/$MASK" && RC=1 ;;
+			2) UNSURE=1 ;;
+		esac
+		_ra_check "$_fm" ipt_check "$CH_MARK" -m conntrack --ctstate RELATED,ESTABLISHED -m connmark --mark "$MARK/$MASK" -j RETURN; case $? in
+			1) ipt -I "$CH_MARK" 3 -m conntrack --ctstate RELATED,ESTABLISHED -m connmark --mark "$MARK/$MASK" -j RETURN && RC=1 ;;
+			2) UNSURE=1 ;;
+		esac
+	fi
 	_ra_check "$_ff" iptf_check "$CH_FWD" -o "$(tun_name)" -m mark --mark "$MARK/$MASK" -j ACCEPT; case $? in
 		1) iptf -A "$CH_FWD" -o "$(tun_name)" -m mark --mark "$MARK/$MASK" -j ACCEPT && RC=1 ;;
 		2) UNSURE=1 ;;
