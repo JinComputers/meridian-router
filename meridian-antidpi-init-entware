@@ -62,7 +62,7 @@ CM_SKIP="-m connmark ! --mark 0x20000000/0x20000000"
 CB0="-m connbytes --connbytes 0:12 --connbytes-dir original --connbytes-mode packets"
 r_tcp() { iptables -t mangle "$1" FORWARD -p tcp -m mark ! --mark "$NFQ_MARK" -m multiport --dports "$NFQ_TCP_PORTS" $2 -j NFQUEUE --queue-num 500 --queue-bypass; }
 r_udp() { iptables -t mangle "$1" FORWARD -p udp -m mark ! --mark "$NFQ_MARK" -m multiport --dports "$NFQ_UDP_PORTS" $2 -j NFQUEUE --queue-num 500 --queue-bypass; }
-r_save() { iptables -t mangle "$1" FORWARD -m mark --mark 0x20000000/0x20000000 -j CONNMARK --set-xmark 0x20000000/0x20000000; }
+r_save() { iptables -t mangle "$1" POSTROUTING -m mark --mark 0x20000000/0x20000000 -j CONNMARK --set-xmark 0x20000000/0x20000000; }
 nashih() { iptables -t mangle -S FORWARD 2>/dev/null | grep -c -- '--queue-num 500' ; }
 
 add_rules() {
