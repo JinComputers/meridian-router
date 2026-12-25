@@ -1248,6 +1248,10 @@ owrt_pol() { nft list table inet meridian 2>/dev/null | grep -c meridian_pol || 
 # ustanovit_antidpi_openwrt — анти-DPI Кота 1. Не валит установку: нет модулей
 # ядра — не ставим и говорим; не поднялся — откатываем только его.
 # all groups explicitly disabled; missing/unknown entries are treated as enabled.
+owrt_white_mode_active() {
+	[ -f "$CONF_DIR/meridian-mode.state" ] && [ "$(tr -d ' \t\r\n' < "$CONF_DIR/meridian-mode.state" 2>/dev/null)" = white ]
+}
+
 owrt_antidpi_all_groups_off() {
 	for _ad_g in youtube discord cloudflare other social; do
 		_ad_v=$(grep -E "^$_ad_g=" "$ANTIDPI_DIR/groups" 2>/dev/null | tail -1 | cut -d= -f2)
@@ -1261,7 +1265,7 @@ owrt_antidpi_all_groups_off() {
 owrt_antidpi_engine_compatible() {
 	_ad_eng_sum=$(sha256sum "$1" 2>/dev/null | awk '{print $1}')
 	case "$_ad_eng_sum" in
-		1fb1aea6faacd8f57180c7040cb804a5084f1bcb928b55809eabeada294d2f9b|2693828f087c2f16b9b80f83707d2c107d8a9bfdb87a1f9fb5780d5c6af75125|cdbf2e3bb573dccf71e1676c86114c2c0e29c70f59652b3b3037264d65f6c739|aca50771fdfba839470b3617e081000bbd09eeba37e391c10b8aebff560f131b|fcf4215e4043b8df1c13b53c8656596b8f748ca8c962695bdbcae63217deb030|4bdbd864f67bb71be1b9ba967b1b55a798db2b5a27ec58c50811f8b01c0cd0bc|f4270a9a3bbbfea7f67df28f8fb26d0f046f42c1f35bc18c5e20d2e7d64f3692|c8e5e0ceee70f4474915c4235786f6171ed416e674e6cb681465a9fefaad54da|2ed081b3aae79152dd70c84c78dd6d821423e186ccfb5158121902cc08d3494e|e87574c05caefe90c801dd5ab8c960628ebd6d54504ed47784e50c57a5840e4e|458dd4f39204530b42409af870481a886fed2334cb2fceeb5379058acad9df51|2b8e7e3806d5e7fd5655948fe48cf8506de4e20289e6d12fa2d37ad6a4be8186|8611f64626e25c0db39561d647ad33a23c9eca169db6a2c89040e5f3e606dc31|e2c590f049380257a02409c3ad849b7469ab56ae038b1a1010c3c9ac26aa1f0a|cc2e8d8af5e0f7be6349387469bb1322b09524339ef732e1c34987cad415da6c|c5dd237b0b6a3a28f3db18dcfb8687546a20671eb6f36ee45c119ed6bd4add10|21b977c9c3d6b6d2211275a2a14925fdd1bf03b4d0888510593968b968eddffa|2f4f7690feeee96bf20605622215b91fc5ff5ac90d2f192b100c899fe18b2313|5d348ed3754006250b61e379baf7980266b0b9565f07b466be72c03495b2789f|d0bc26dc8afd38af0c7cbe5883bf0f3457eb6a4ea49ba4bdc2648ac3221c2acd|d18310d59deb80f28822e3668a3ae398a9008077bfbe9a49576c108123f1ebd6|7145060bca21e09d6d931bb98c4b2131d07f4871dd955465bb5484c51842ebaa) return 0;;
+		1fb1aea6faacd8f57180c7040cb804a5084f1bcb928b55809eabeada294d2f9b|2693828f087c2f16b9b80f83707d2c107d8a9bfdb87a1f9fb5780d5c6af75125|cdbf2e3bb573dccf71e1676c86114c2c0e29c70f59652b3b3037264d65f6c739|aca50771fdfba839470b3617e081000bbd09eeba37e391c10b8aebff560f131b|fcf4215e4043b8df1c13b53c8656596b8f748ca8c962695bdbcae63217deb030|4bdbd864f67bb71be1b9ba967b1b55a798db2b5a27ec58c50811f8b01c0cd0bc|f4270a9a3bbbfea7f67df28f8fb26d0f046f42c1f35bc18c5e20d2e7d64f3692|c8e5e0ceee70f4474915c4235786f6171ed416e674e6cb681465a9fefaad54da|2ed081b3aae79152dd70c84c78dd6d821423e186ccfb5158121902cc08d3494e|e87574c05caefe90c801dd5ab8c960628ebd6d54504ed47784e50c57a5840e4e|458dd4f39204530b42409af870481a886fed2334cb2fceeb5379058acad9df51|2b8e7e3806d5e7fd5655948fe48cf8506de4e20289e6d12fa2d37ad6a4be8186|8611f64626e25c0db39561d647ad33a23c9eca169db6a2c89040e5f3e606dc31|e2c590f049380257a02409c3ad849b7469ab56ae038b1a1010c3c9ac26aa1f0a|cc2e8d8af5e0f7be6349387469bb1322b09524339ef732e1c34987cad415da6c|c5dd237b0b6a3a28f3db18dcfb8687546a20671eb6f36ee45c119ed6bd4add10|21b977c9c3d6b6d2211275a2a14925fdd1bf03b4d0888510593968b968eddffa|2f4f7690feeee96bf20605622215b91fc5ff5ac90d2f192b100c899fe18b2313|5d348ed3754006250b61e379baf7980266b0b9565f07b466be72c03495b2789f|d0bc26dc8afd38af0c7cbe5883bf0f3457eb6a4ea49ba4bdc2648ac3221c2acd|d18310d59deb80f28822e3668a3ae398a9008077bfbe9a49576c108123f1ebd6|7145060bca21e09d6d931bb98c4b2131d07f4871dd955465bb5484c51842ebaa|024be336daaf392f1925acffe28f9fd906b96657255f833c3f7aff521b70ada8|6afc99993b8a410c11b62c4d45852aa3679389ada12015ceb4ba6f5c3361fa4b|dd2bbd6240dfbf27bed454ff44aa2b40db0d658b1a68b5cf0ac11fb61bdfb56c|178db8f860102487ed8003e8701e0b725b4737e462cf33976ce78098dd88b601|d982572ff7837c9363e25021571f8fa284c9248b5fea33281f2f1c4475d675fd|b3e637379616254e7effac26aa574c0adddfa864266b449a4d47e650e5aedebb|0685a10c27566a407d63c61798d6090d40d87356b17d727b5980f6294778a4b6) return 0;;
 		*) return 1;;
 	esac
 }
@@ -1277,6 +1281,7 @@ ustanovit_antidpi_openwrt() {
 	_a_ctl="$INSTALL_DIR/meridian-antidpi-ctl"
 	_a_engine="$INSTALL_DIR/meridian-antidpi"
 	_a_marker="$ANTIDPI_DIR/all-groups-paused"
+	_a_white_marker="$ANTIDPI_DIR/white-mode-paused"
 	# Match the published 7.91 originals or our exact 7.92 candidate only.
 	# Never replace third-party/custom local control or init scripts.
 	for _ad_file in "$_a_ctl" "$_a_init"; do
@@ -1284,7 +1289,7 @@ ustanovit_antidpi_openwrt() {
 			[ -f "$_ad_file" ] && [ ! -L "$_ad_file" ] || { say "  анти-DPI: нестандартный управляющий файл сохранён"; return 0; }
 			_ad_sum=$(sha256sum "$_ad_file" 2>/dev/null | awk '{print $1}')
 			case "$_ad_file:$_ad_sum" in
-				"$_a_ctl:95748c42717ad88f5d32742ec2c6ed67647e2f0c55f1f6adf538bea2650c3e79"|"$_a_ctl:d0cb078b1924981fc974a43d2324552e322578d59a9afcadb51f2abd5fd5dd7a"|"$_a_ctl:debc6821cb2bb678c38fe95e4bb60f659ed30fd1e14e5afe983d969440cf0a21"|"$_a_ctl:c4c75d09025c82edc4f2a36be679d055211e0ebc94d8ab6cb7840e66327bfd8e"|"$_a_init:b6e565e90b2571d33d8076e2b1ec2f68bb10a6cd950b8cbb4158c11ebd86ebb5"|"$_a_init:575c4211ac5d64720d4720e31f1d106a5578df71ad70acb0143b1873ab92e76e") ;;
+				"$_a_ctl:95748c42717ad88f5d32742ec2c6ed67647e2f0c55f1f6adf538bea2650c3e79"|"$_a_ctl:d0cb078b1924981fc974a43d2324552e322578d59a9afcadb51f2abd5fd5dd7a"|"$_a_ctl:debc6821cb2bb678c38fe95e4bb60f659ed30fd1e14e5afe983d969440cf0a21"|"$_a_ctl:c4c75d09025c82edc4f2a36be679d055211e0ebc94d8ab6cb7840e66327bfd8e"|"$_a_init:b6e565e90b2571d33d8076e2b1ec2f68bb10a6cd950b8cbb4158c11ebd86ebb5"|"$_a_init:575c4211ac5d64720d4720e31f1d106a5578df71ad70acb0143b1873ab92e76e"|"$_a_ctl:7890fa7fbe220d067f3f26685f1a20c966b6a1c681cf8f5c15a52e3bd575a59f"|"$_a_init:12863f69414e5cd8eaca02d3e525fe154b555a1a9e6629291f99925c8806616d") ;;
 				*) say "  анти-DPI: неизвестная или изменённая версия управляющих файлов сохранена"; return 0;;
 			esac
 		fi
@@ -1301,10 +1306,11 @@ ustanovit_antidpi_openwrt() {
 		return 0
 	fi
 	_a_undo0="$OWRT_UNDO"
-	_a_prior_init=0; _a_prior_enabled=0; _a_prior_running=0; _a_prior_marker=0
+	_a_prior_init=0; _a_prior_enabled=0; _a_prior_running=0; _a_prior_marker=0; _a_prior_white_marker=0
 	[ -x "$_a_init" ] && { _a_prior_init=1; "$_a_init" enabled >/dev/null 2>&1 && _a_prior_enabled=1; }
 	pidof meridian-antidpi >/dev/null 2>&1 && _a_prior_running=1
 	[ -f "$_a_marker" ] && _a_prior_marker=1
+	[ -f "$_a_white_marker" ] && _a_prior_white_marker=1
 	# Never replace an unknown executable. Known legacy 2.3.4 builds may be
 	# upgraded, but controls cannot be paired with them if the upgrade fails.
 	_a_keep_engine=0; _a_update_engine=0; _a_stage=""
@@ -1339,7 +1345,7 @@ ustanovit_antidpi_openwrt() {
 	# If stopped with enabled groups and no automatic-pause marker, respect the
 	# existing stopped state (manual stop or process crash); do not start it.
 	_a_manual_off=0
-	if [ "$_a_prior_init" = 1 ] && [ "$_a_prior_running" = 0 ] && [ "$_a_prior_marker" = 0 ] && ! owrt_antidpi_all_groups_off; then
+	if [ "$_a_prior_init" = 1 ] && [ "$_a_prior_running" = 0 ] && [ "$_a_prior_marker" = 0 ] && [ "$_a_prior_white_marker" = 0 ] && ! owrt_antidpi_all_groups_off; then
 		_a_manual_off=1
 	fi
 	mkdir -p "$ANTIDPI_DIR" || die "не создать $ANTIDPI_DIR"
@@ -1396,7 +1402,12 @@ ustanovit_antidpi_openwrt() {
 		if [ -z "$_a_why" ]; then
 			"$_a_init" restart >/dev/null 2>&1 || _a_why="служба anti-DPI не перезапустилась"
 		fi
-		if [ -z "$_a_why" ] && owrt_antidpi_all_groups_off; then
+		if [ -z "$_a_why" ] && owrt_white_mode_active; then
+			pidof meridian-antidpi >/dev/null 2>&1 && _a_why="белый режим активен, но двигатель запущен"
+			_a_tables=$(nft list tables 2>/dev/null) || _a_why="не проверить nft таблицы"
+			echo "$_a_tables" | grep -q '^table inet meridian_antidpi$' && _a_why="белый режим активен, но таблица осталась"
+			if ! owrt_antidpi_all_groups_off; then [ -f "$_a_white_marker" ] || _a_why="пауза белого режима не сохранена"; fi
+		elif [ -z "$_a_why" ] && owrt_antidpi_all_groups_off; then
 			pidof meridian-antidpi >/dev/null 2>&1 && _a_why="все группы выключены, но двигатель запущен"
 			_a_tables=$(nft list tables 2>/dev/null) || _a_why="не проверить nft таблицы"
 			echo "$_a_tables" | grep -q '^table inet meridian_antidpi$' && _a_why="все группы выключены, но таблица осталась"
@@ -1415,6 +1426,7 @@ ustanovit_antidpi_openwrt() {
 	fi
 	if [ -z "$_a_why" ]; then
 		if [ "$_a_manual_off" = 1 ]; then :
+		elif owrt_white_mode_active; then say "  анти-DPI установлен, белый режим активен — очередь снята"
 		elif owrt_antidpi_all_groups_off; then say "  анти-DPI установлен, все группы выключены, очередь снята"
 		else say "  анти-DPI работает (очередь 301, bypass)"; fi
 		return 0
@@ -1432,6 +1444,7 @@ ustanovit_antidpi_openwrt() {
 		case " $CREATED_LIST " in *" $_a_f "*) rm -f "$_a_f" ;; esac
 	done
 	if [ "$_a_prior_marker" = 1 ]; then (umask 077; : > "$_a_marker"); else rm -f "$_a_marker"; fi
+	if [ "$_a_prior_white_marker" = 1 ]; then (umask 077; : > "$_a_white_marker"); else rm -f "$_a_white_marker"; fi
 	if [ "$_a_prior_init" = 1 ] && [ -x "$_a_init" ]; then
 		if [ "$_a_prior_enabled" = 1 ]; then "$_a_init" enable >/dev/null 2>&1 || true; else "$_a_init" disable >/dev/null 2>&1 || true; fi
 		if [ "$_a_prior_running" = 1 ]; then "$_a_init" start >/dev/null 2>&1 || say "  !!! прежняя служба не запустилась после отката"; fi

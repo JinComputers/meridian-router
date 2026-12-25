@@ -27,7 +27,10 @@ GROUPS=${MERIDIAN_ANTIDPI_GROUPS:-/opt/etc/meridian-antidpi/groups}
 STRATEGY=${MERIDIAN_ANTIDPI_STRATEGY:-/opt/etc/meridian-antidpi/strategy}
 LOG=${MERIDIAN_ANTIDPI_LOG:-/opt/var/log/meridian-antidpi.log}
 AUTOPAUSE=${MERIDIAN_ANTIDPI_AUTOPAUSE:-$(dirname "$GROUPS")/all-groups-paused}
+WHITEPAUSE=${MERIDIAN_ANTIDPI_WHITEPAUSE:-$(dirname "$GROUPS")/white-mode-paused}
 MANUALSTOP=${MERIDIAN_ANTIDPI_MANUALSTOP:-$(dirname "$GROUPS")/.update-manual-stop}
+MODE_STATE=${MERIDIAN_MODE_STATE:-/opt/etc/qwdtt/meridian-route.state}
+STATUS=${MERIDIAN_ANTIDPI_STATUS:-/var/run/meridian-antidpi.status}
 NFQ_MARK="0x1c9/0x1ff"
 NFQ_TCP_PORTS="80,443,1984,2053,2083,2087,2096,5222,8443"
 NFQ_UDP_PORTS="443,590:600,1400,3478:3481,5349,19294:19344"
@@ -79,6 +82,11 @@ remove_rules() {
 
 pids() { pidof meridian-antidpi 2>/dev/null; }
 
+white_mode_active() {
+ _m=$(grep -E '^mode=' "$MODE_STATE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '\r')
+ [ "$_m" = white ]
+}
+
 all_groups_off() {
  for _g in youtube discord cloudflare other social; do
   _v=$(grep -E "^$_g=" "$GROUPS" 2>/dev/null | tail -1 | cut -d= -f2)
@@ -88,9 +96,18 @@ all_groups_off() {
 }
 
 do_start() {
+ if white_mode_active; then
+  if ! all_groups_off && [ ! -f "$MANUALSTOP" ]; then
+   mkdir -p "$(dirname "$WHITEPAUSE")" || return 1
+   (umask 077; : > "$WHITEPAUSE") || return 1
+  fi
+  do_stop
+  return $?
+ fi
  if all_groups_off; then
   mkdir -p "$(dirname "$AUTOPAUSE")" || return 1
   (umask 077; : > "$AUTOPAUSE") || return 1
+  rm -f "$WHITEPAUSE"
   do_stop
   return $?
  fi
@@ -101,18 +118,20 @@ do_start() {
  [ -n "$(pids)" ] || { echo "движок не запустился" >&2; return 1; }
  add_rules || return 1
  # A real successful start cancels a previous update's manual-stop record.
- rm -f "$AUTOPAUSE" "$MANUALSTOP"
+ rm -f "$AUTOPAUSE" "$WHITEPAUSE" "$MANUALSTOP"
 }
 
 do_stop() {
 	remove_rules
 	_p=$(pids)
-	[ -n "$_p" ] || return 0
-	kill -TERM $_p 2>/dev/null
-	_i=0
-	while [ -n "$(pids)" ] && [ "$_i" -lt 5 ]; do sleep 1; _i=$((_i + 1)); done
-	_p=$(pids)
-	[ -n "$_p" ] && kill -KILL $_p 2>/dev/null
+	if [ -n "$_p" ]; then
+		kill -TERM $_p 2>/dev/null
+		_i=0
+		while [ -n "$(pids)" ] && [ "$_i" -lt 5 ]; do sleep 1; _i=$((_i + 1)); done
+		_p=$(pids)
+		[ -n "$_p" ] && kill -KILL $_p 2>/dev/null
+	fi
+	rm -f "$STATUS"
 	return 0
 }
 
@@ -120,10 +139,15 @@ case "$1" in
 	start) do_start ;;
 	stop) do_stop ;;
 	restart) do_stop; do_start ;;
-	rules) if all_groups_off; then
-   if [ -n "$(pids)" ]; then mkdir -p "$(dirname "$AUTOPAUSE")" && (umask 077; : > "$AUTOPAUSE") || exit 1; fi
+	rules) if white_mode_active; then
+   if [ -n "$(pids)" ] && ! all_groups_off && [ ! -f "$MANUALSTOP" ]; then mkdir -p "$(dirname "$WHITEPAUSE")" && (umask 077; : > "$WHITEPAUSE") || exit 1; fi
    do_stop
-  else [ -n "$(pids)" ] && add_rules; fi ;;
+  elif all_groups_off; then
+   if [ -n "$(pids)" ]; then mkdir -p "$(dirname "$AUTOPAUSE")" && (umask 077; : > "$AUTOPAUSE") || exit 1; fi
+   rm -f "$WHITEPAUSE"
+   do_stop
+  elif [ -n "$(pids)" ]; then add_rules
+  elif [ -f "$WHITEPAUSE" ] && [ ! -f "$MANUALSTOP" ]; then do_start; fi ;;
 	reload)
 		_p=$(pids)
 		[ -n "$_p" ] || { echo "движок не запущен"; exit 1; }

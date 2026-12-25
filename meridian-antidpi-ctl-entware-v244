@@ -21,6 +21,9 @@ STATUS=${MERIDIAN_ANTIDPI_STATUS:-/var/run/meridian-antidpi.status}
 LOCK=${MERIDIAN_ANTIDPI_LOCK:-/var/run/meridian-antidpi-ctl.lock}
 ALL="youtube discord cloudflare other social"
 AUTOPAUSE=${MERIDIAN_ANTIDPI_AUTOPAUSE:-$(dirname "$GROUPS")/all-groups-paused}
+WHITEPAUSE=${MERIDIAN_ANTIDPI_WHITEPAUSE:-$(dirname "$GROUPS")/white-mode-paused}
+MANUALSTOP=${MERIDIAN_ANTIDPI_MANUALSTOP:-$(dirname "$GROUPS")/.update-manual-stop}
+MODE_STATE=${MERIDIAN_MODE_STATE:-/opt/etc/qwdtt/meridian-route.state}
 
 otkaz() { echo "ОТКАЗ: $*" >&2; exit 1; }
 
@@ -50,6 +53,10 @@ group_val() { # нет строки/файла = 1
 
 running() { pidof meridian-antidpi >/dev/null 2>&1; }
 all_groups_off() { for _g in $ALL; do [ "$(group_val "$_g")" = 0 ] || return 1; done; return 0; }
+white_mode_active() {
+	_m=$(grep -E '^mode=' "$MODE_STATE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '\r')
+	[ "$_m" = white ]
+}
 
 cmd_status() {
 	if running; then _r=1; else _r=0; fi
@@ -60,13 +67,15 @@ cmd_status() {
 		echo "enabled=$_e"
 		echo "running=$_r"
         [ -f "$AUTOPAUSE" ] && echo "paused_groups=1" || echo "paused_groups=0"
+        if white_mode_active || [ -f "$WHITEPAUSE" ]; then echo "paused_white=1"; else echo "paused_white=0"; fi
 		for g in $ALL; do echo "group_$g=$(group_val "$g")"; done
         _y=$(grep -E '^youtube=[0-4]$' "${MERIDIAN_ANTIDPI_STRATEGY:-/opt/etc/meridian-antidpi/strategy}" 2>/dev/null | tail -1 | cut -d= -f2)
         echo "strategy_youtube=${_y:-3}"
-		[ "$_r" = 1 ] && grep -E '^(paused_white|strategy_[a-z]+|packets|tls_handled|tls_group_off|quic_handled|quic_dropped|udp_handled)=' "$STATUS" 2>/dev/null | grep -v '^strategy_youtube='
+		[ "$_r" = 1 ] && grep -E '^(strategy_[a-z]+|packets|tls_handled|tls_group_off|quic_handled|quic_dropped|udp_handled)=' "$STATUS" 2>/dev/null | grep -v '^strategy_youtube='
 		return 0
 	fi
-	echo "анти-DPI: $([ "$_r" = 1 ] && echo работает || echo остановлен), автозапуск $([ "$_e" = 1 ] && echo вкл || echo выкл)"
+	_ws=""; white_mode_active && _ws=" (белый режим)"
+	echo "анти-DPI: $([ "$_r" = 1 ] && echo работает || echo остановлен)$_ws, автозапуск $([ "$_e" = 1 ] && echo вкл || echo выкл)"
 	for g in $ALL; do echo "  $g: $([ "$(group_val "$g")" = 1 ] && echo вкл || echo выкл)"; done
 }
 
@@ -74,6 +83,10 @@ cmd_onoff() {
 	[ -x "$INIT" ] || otkaz "анти-DPI не установлен (нет $INIT)"
 	with_lock
 	if [ "$1" = on ]; then
+        if white_mode_active; then
+            "$INIT" stop >/dev/null 2>&1 || true
+            otkaz "в белом режиме анти-DPI выключен"
+        fi
         if all_groups_off; then
             "$INIT" start >/dev/null 2>&1 || otkaz "не удалось применить паузу"
             echo "все группы выключены — анти-DPI на паузе"
@@ -85,10 +98,11 @@ cmd_onoff() {
 			_i=$((_i + 1)); [ "$_i" -ge 10 ] && otkaz "движок не поднялся за 10 с (/opt/var/log/meridian-antidpi.log)"
 			sleep 1
 		done
+		rm -f "$WHITEPAUSE" "$MANUALSTOP"
 		echo "анти-DPI включён"
 	else
 		"$INIT" stop >/dev/null 2>&1
-        rm -f "$AUTOPAUSE"
+        rm -f "$AUTOPAUSE" "$WHITEPAUSE"
 		echo "анти-DPI остановлен (автозапуск сохранён — вернётся после перезагрузки)"
 	fi
 }
@@ -98,8 +112,9 @@ cmd_group() {
  case "$2" in on) _v=1 ;; off) _v=0 ;; *) echo "ждали on или off" >&2; exit 2 ;; esac
  with_lock
  mkdir -p "$(dirname "$GROUPS")" || otkaz "нет каталога для $GROUPS"
- _tmp="$GROUPS.tmp.$$"; _backup="$GROUPS.before.$$"; _existed=0; _wasrunning=0; _hadpause=0
+ _tmp="$GROUPS.tmp.$$"; _backup="$GROUPS.before.$$"; _existed=0; _wasrunning=0; _hadpause=0; _hadwhite=0
  [ -f "$AUTOPAUSE" ] && _hadpause=1
+ [ -f "$WHITEPAUSE" ] && _hadwhite=1
  running && _wasrunning=1
  if [ -f "$GROUPS" ]; then cp -p "$GROUPS" "$_backup" || otkaz "не сохранить группы"; _existed=1; fi
  {
@@ -110,7 +125,21 @@ cmd_group() {
  } > "$_tmp" || otkaz "не записать $GROUPS"
  mv -f "$_tmp" "$GROUPS" || otkaz "не заменить $GROUPS"
  _problem=""
- if all_groups_off; then
+ if white_mode_active; then
+  if all_groups_off; then
+   rm -f "$WHITEPAUSE"
+   if [ "$_wasrunning" = 1 ]; then (umask 077; : > "$AUTOPAUSE") || _problem="не сохранить состояние паузы"; fi
+  elif [ "$_hadpause" = 1 ]; then
+   rm -f "$AUTOPAUSE"
+   (umask 077; : > "$WHITEPAUSE") || _problem="не сохранить паузу белого режима"
+  fi
+  if [ -z "$_problem" ]; then
+   "$INIT" stop >/dev/null 2>&1 || _problem="не остановить движок"
+   running && _problem="движок не остановился"
+   _rules=$(iptables -t mangle -S FORWARD 2>/dev/null) || _problem="не проверить правила очереди"
+   echo "$_rules" | grep -q -- '--queue-num 500' && _problem="правила очереди не сняты"
+  fi
+ elif all_groups_off; then
   if [ "$_wasrunning" = 1 ]; then
    (umask 077; : > "$AUTOPAUSE") || _problem="не сохранить состояние паузы"
   fi
@@ -135,6 +164,7 @@ cmd_group() {
  if [ -n "$_problem" ]; then
   if [ "$_existed" = 1 ]; then mv -f "$_backup" "$GROUPS"; else rm -f "$GROUPS"; fi
   if [ "$_hadpause" = 1 ]; then (umask 077; : > "$AUTOPAUSE"); else rm -f "$AUTOPAUSE"; fi
+  if [ "$_hadwhite" = 1 ]; then (umask 077; : > "$WHITEPAUSE"); else rm -f "$WHITEPAUSE"; fi
   if [ "$_wasrunning" = 1 ]; then
    if running; then "$INIT" reload >/dev/null 2>&1 || :; else "$INIT" start >/dev/null 2>&1 || :; fi
   else
@@ -177,7 +207,54 @@ cmd_youtube_ttk() {
   echo "Стратегия YouTube: $1"
 }
 
+cmd_white_pause() {
+	[ -x "$INIT" ] || otkaz "анти-DPI не установлен (нет $INIT)"
+	with_lock
+	if running && ! all_groups_off && [ ! -f "$MANUALSTOP" ]; then
+		mkdir -p "$(dirname "$WHITEPAUSE")" || otkaz "нет каталога для $WHITEPAUSE"
+		(umask 077; : > "$WHITEPAUSE") || otkaz "не сохранить паузу белого режима"
+	fi
+	"$INIT" stop >/dev/null 2>&1 || otkaz "не удалось остановить анти-DPI"
+	running && otkaz "движок анти-DPI не остановился"
+	_rules=$(iptables -t mangle -S FORWARD 2>/dev/null) || otkaz "не проверить правила очереди"
+	echo "$_rules" | grep -q -- '--queue-num 500' && otkaz "правила очереди 500 не сняты"
+	echo "анти-DPI выключен (белый режим)"
+}
+
+cmd_white_resume() {
+	[ -x "$INIT" ] || otkaz "анти-DPI не установлен (нет $INIT)"
+	with_lock
+	if white_mode_active; then
+		echo "белый режим активен — анти-DPI остаётся выключенным"
+		return 0
+	fi
+	if [ ! -f "$WHITEPAUSE" ]; then
+		echo "анти-DPI не был на паузе белого режима"
+		return 0
+	fi
+	if all_groups_off; then
+		rm -f "$WHITEPAUSE"
+		echo "все группы выключены — анти-DPI остаётся выключенным"
+		return 0
+	fi
+	if running; then
+		rm -f "$WHITEPAUSE"
+		echo "анти-DPI уже работает"
+		return 0
+	fi
+	"$INIT" start >/dev/null 2>&1 || otkaz "не удалось запустить анти-DPI после выхода из белого режима"
+	_i=0
+	while ! running; do
+		_i=$((_i + 1)); [ "$_i" -ge 10 ] && otkaz "движок не поднялся за 10 с после выхода из белого режима"
+		sleep 1
+	done
+	rm -f "$WHITEPAUSE"
+	echo "анти-DPI возобновлён после выхода из белого режима"
+}
+
 case "$1" in
+	white-pause) [ $# -eq 1 ] || exit 2; cmd_white_pause ;;
+	white-resume) [ $# -eq 1 ] || exit 2; cmd_white_resume ;;
 	youtube-ttk) [ $# -eq 2 ] || exit 2; cmd_youtube_ttk "$2" ;;
 	status) cmd_status "$2" ;;
 	on|off) [ $# -eq 1 ] || { echo "лишние аргументы" >&2; exit 2; }; cmd_onoff "$1" ;;

@@ -355,10 +355,23 @@ all_groups_disabled() {
   done
   return 0
 }
+MODE_STATE=${MERIDIAN_MODE_STATE:-$OPT/etc/qwdtt/meridian-route.state}
+_WHITE_MARKER="$OPT/etc/meridian-antidpi/white-mode-paused"
+white_mode_active() {
+  _wm=$(grep -E '^mode=' "$MODE_STATE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '\r')
+  [ "$_wm" = white ]
+}
 _MANUAL_MARKER="$OPT/etc/meridian-antidpi/.update-manual-stop"
 PRESERVE_STOP=0
-if [ -x "$ENG" ] && [ -x "$CTL" ] && [ -x "$INIT" ] && ! pidof meridian-antidpi >/dev/null 2>&1 && ! all_groups_disabled; then PRESERVE_STOP=1; fi
+if [ -x "$ENG" ] && [ -x "$CTL" ] && [ -x "$INIT" ] && ! pidof meridian-antidpi >/dev/null 2>&1 && ! all_groups_disabled && [ ! -f "$_WHITE_MARKER" ]; then PRESERVE_STOP=1; fi
 already_effective() {
+  if white_mode_active; then
+    pidof meridian-antidpi >/dev/null 2>&1 && return 1
+    _rules=$(iptables -t mangle -S FORWARD 2>/dev/null) || return 1
+    echo "$_rules" | grep -q -- "--queue-num $QNUM" && return 1
+    if [ "$PRESERVE_STOP" = 1 ]; then [ -f "$_MANUAL_MARKER" ] || return 1; elif ! all_groups_disabled; then [ -f "$_WHITE_MARKER" ] || return 1; fi
+    return 0
+  fi
   if all_groups_disabled; then
     pidof meridian-antidpi >/dev/null 2>&1 && return 1
     _rules=$(iptables -t mangle -S FORWARD 2>/dev/null) || return 1
@@ -401,7 +414,7 @@ done
 if [ -f "$CTL" ]; then
   _installed_ctl=$(sha "$CTL"); _target_ctl=$(sha "$T/ctl")
   case "$_installed_ctl" in
-    bb93a2ecbed82d0147815fb74f3af57911d542212fcc1803a8fe2eff43d41782|3b7faefbe3c9628f67791a9cd7bcbeeaced757505fdcfc709fbe53a687cd3b78|7b50f81b35ea924eedd37002a18acafec9574e19c027c1e0d414fb329aeb255f) ;;
+    bb93a2ecbed82d0147815fb74f3af57911d542212fcc1803a8fe2eff43d41782|3b7faefbe3c9628f67791a9cd7bcbeeaced757505fdcfc709fbe53a687cd3b78|7b50f81b35ea924eedd37002a18acafec9574e19c027c1e0d414fb329aeb255f|82c7c803b374f1905e87826f73508293642c7b17c509252443defd07542fe551) ;;
     *) [ "$_installed_ctl" = "$_target_ctl" ] || otkaz "неизвестный контроллер anti-DPI — не заменяю";;
   esac
 fi
@@ -409,7 +422,7 @@ if [ -f "$INIT" ]; then
   _installed_init=$(awk '/^NFQ_(MARK|TCP_PORTS|UDP_PORTS)=/ {$0="CONFIGURED"} {print}' "$INIT" | sha256sum | cut -d' ' -f1)
   _target_init=$(awk '/^NFQ_(MARK|TCP_PORTS|UDP_PORTS)=/ {$0="CONFIGURED"} {print}' "$T/init" | sha256sum | cut -d' ' -f1)
   case "$_installed_init" in
-    9d41870b5de34c331633f2d4d02f79d9b7688c19805bccfc3fed2522ea1c9861|bbf15cf4341bdfc5ff45ae6b54b91932cd88af330ee9a16d2d1a62f51a7c9245) ;;
+    9d41870b5de34c331633f2d4d02f79d9b7688c19805bccfc3fed2522ea1c9861|bbf15cf4341bdfc5ff45ae6b54b91932cd88af330ee9a16d2d1a62f51a7c9245|02c6e9a0dc78d56d10cc69a6c747c948f3b1c17749ffab0f59b895dc6804d71e) ;;
     *) [ "$_installed_init" = "$_target_init" ] || otkaz "неизвестная служба anti-DPI — не заменяю";;
   esac
 fi
@@ -544,6 +557,12 @@ if [ -f "$_PAUSE_MARKER" ]; then
 else
   add rm "$_PAUSE_MARKER"
 fi
+if [ -f "$_WHITE_MARKER" ]; then
+  cp -p "$_WHITE_MARKER" "$T/white.previous" || otkat "не сохранить маркер паузы белого режима"
+  add mv "$T/white.previous" "$_WHITE_MARKER"
+else
+  add rm "$_WHITE_MARKER"
+fi
 if [ -f "$_MANUAL_MARKER" ]; then
   cp -p "$_MANUAL_MARKER" "$T/manual.previous" || otkat "не сохранить признак ручной остановки"
   add mv "$T/manual.previous" "$_MANUAL_MARKER"
@@ -560,6 +579,13 @@ proverka() {
     pidof meridian-antidpi >/dev/null 2>&1 && { PRICHINA="вручную остановленный двигатель запущен"; return 1; }
     _ns=$(iptables -t mangle -S FORWARD 2>/dev/null) || { PRICHINA="не проверить правила"; return 1; }
     echo "$_ns" | grep -q -- "--queue-num $QNUM" && { PRICHINA="при ручной остановке очередь осталась"; return 1; }
+    return 0
+  fi
+  if white_mode_active; then
+    pidof meridian-antidpi >/dev/null 2>&1 && { PRICHINA="белый режим активен, но двигатель запущен"; return 1; }
+    _ns=$(iptables -t mangle -S FORWARD 2>/dev/null) || { PRICHINA="не проверить правила"; return 1; }
+    echo "$_ns" | grep -q -- "--queue-num $QNUM" && { PRICHINA="белый режим активен, но очередь осталась"; return 1; }
+    if ! all_groups_disabled; then [ -f "$_WHITE_MARKER" ] || { PRICHINA="не сохранена пауза белого режима"; return 1; }; fi
     return 0
   fi
   if all_groups_disabled; then
@@ -617,12 +643,12 @@ if [ "$PRESERVE_STOP" = 1 ]; then
 else
   "$INIT" start >/dev/null 2>&1
   proverka || otkat "$PRICHINA"
-  if all_groups_disabled; then say "все группы выключены: очередь снята"; else say "запущен, правила очереди $QNUM на месте, чужих NFQUEUE нет"; fi
+  if white_mode_active; then say "белый режим активен: движок остановлен, очередь снята"; elif all_groups_disabled; then say "все группы выключены: очередь снята"; else say "запущен, правила очереди $QNUM на месте, чужих NFQUEUE нет"; fi
   "$INIT" restart >/dev/null 2>&1
   proverka || otkat "после перезапуска: $PRICHINA"
   say "пережил перезапуск"
   proverka_kryuchka || otkat "$PRICHINA"
-  if all_groups_disabled; then say "крючок NDM: очередь осталась выключенной"; else say "крючок NDM: правила сняты и возвращены крючком, их снова 2"; fi
+  if white_mode_active || all_groups_disabled; then say "крючок NDM: очередь осталась выключенной"; else say "крючок NDM: правила сняты и возвращены крючком, их снова 2"; fi
 fi
 
 trap '' INT TERM HUP
@@ -635,6 +661,6 @@ done
 if [ -n "$NFQ_FILES" ]; then
   say "nfqws2 остановлен и отведён (файлы *.PERED-ANTIDPI-$STAMP, крючок — в $OTVOD), пакет не удалён"
 fi
-if [ "$PRESERVE_STOP" = 1 ]; then say "ИТОГ: ЗЕЛЁНОЕ — анти-DPI обновлён, ручная остановка сохранена"; elif all_groups_disabled; then say "ИТОГ: ЗЕЛЁНОЕ — анти-DPI установлен, все группы выключены"; else say "ИТОГ: ЗЕЛЁНОЕ — анти-DPI стоит и работает (очередь $QNUM, порты $OTKUDA)"; fi
+if [ "$PRESERVE_STOP" = 1 ]; then say "ИТОГ: ЗЕЛЁНОЕ — анти-DPI обновлён, ручная остановка сохранена"; elif white_mode_active; then say "ИТОГ: ЗЕЛЁНОЕ — анти-DPI обновлён, в белом режиме выключен"; elif all_groups_disabled; then say "ИТОГ: ЗЕЛЁНОЕ — анти-DPI установлен, все группы выключены"; else say "ИТОГ: ЗЕЛЁНОЕ — анти-DPI стоит и работает (очередь $QNUM, порты $OTKUDA)"; fi
 ubrat_t
 exit 0
