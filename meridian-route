@@ -1,6 +1,6 @@
 #!/bin/sh
 [ -n "$MERIDIAN_ROUTE_STATUS_PROFILE" ] && echo "status_profile: -2_script_top $(awk '{print $1}' /proc/uptime 2>/dev/null)" >&2
-VERSION="1.122"
+VERSION="1.123"
 if [ -f "/opt/etc/meridian/meridian.conf" ] && { [ ! -f "/opt/etc/qwdtt/qwdtt.conf" ] || [ "/opt/etc/meridian/meridian.conf" -ef "/opt/etc/qwdtt/qwdtt.conf" ]; }; then
 	MR_ETCDIR="/opt/etc/meridian"; MR_CONFNAME="meridian.conf"
 elif [ -f "$MR_ETCDIR/qwdtt.conf" ] || [ -d "/opt/etc/qwdtt" ]; then
@@ -1294,6 +1294,53 @@ ru_status_lines() {
 	if set_exists "$RUISKLSET"; then echo "ru_iskl_set_count=$(set_count "$RUISKLSET")"; else echo "ru_iskl_set_count=0"; fi
 	echo "ru_iskl_pochemu=$(ru_iskl_reason_get)"
 }
+router_perf_tune() {
+	_rpt_mem=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null)
+	case "$_rpt_mem" in ''|*[!0-9]*) _rpt_mem=0 ;; esac
+	if [ "$_rpt_mem" -ge 200000 ]; then
+		_rpt_max=4194304; _rpt_def=1048576; _rpt_bl=4096
+	else
+		_rpt_max=2097152; _rpt_def=524288; _rpt_bl=2048
+	fi
+	_rpt_set() {
+		[ -w "$1" ] || return 0
+		_rpt_cur=$(cat "$1" 2>/dev/null)
+		case "$_rpt_cur" in ''|*[!0-9]*) return 0 ;; esac
+		[ "$_rpt_cur" -lt "$2" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
+	}
+	_rpt_set /proc/sys/net/core/rmem_max "$_rpt_max"
+	_rpt_set /proc/sys/net/core/wmem_max "$_rpt_max"
+	_rpt_set /proc/sys/net/core/rmem_default "$_rpt_def"
+	_rpt_set /proc/sys/net/core/wmem_default "$_rpt_def"
+	_rpt_set /proc/sys/net/core/netdev_max_backlog "$_rpt_bl"
+	[ -w /proc/sys/net/ipv4/tcp_slow_start_after_idle ] && printf '0\n' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
+	_rpt_t=$(tun_name 2>/dev/null)
+	if [ -n "$_rpt_t" ] && [ -d "/sys/class/net/$_rpt_t" ]; then
+		_rpt_q=$(cat "/sys/class/net/$_rpt_t/tx_queue_len" 2>/dev/null)
+		case "$_rpt_q" in ''|*[!0-9]*) _rpt_q=500 ;; esac
+		[ "$_rpt_q" -lt 500 ] && ip link set dev "$_rpt_t" txqueuelen 500 2>/dev/null || true
+	fi
+	if [ -d /opt/etc/init.d ] && [ ! -f /opt/etc/init.d/S90meridian-perf ]; then
+		cat > /opt/etc/init.d/S90meridian-perf <<EOF
+#!/bin/sh
+for p in /proc/sys/net/core/rmem_max /proc/sys/net/core/wmem_max; do [ -w "\$p" ] && echo $_rpt_max > "\$p" 2>/dev/null; done
+for p in /proc/sys/net/core/rmem_default /proc/sys/net/core/wmem_default; do [ -w "\$p" ] && echo $_rpt_def > "\$p" 2>/dev/null; done
+[ -w /proc/sys/net/core/netdev_max_backlog ] && echo $_rpt_bl > /proc/sys/net/core/netdev_max_backlog 2>/dev/null
+[ -w /proc/sys/net/ipv4/tcp_slow_start_after_idle ] && echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null
+exit 0
+EOF
+		chmod 755 /opt/etc/init.d/S90meridian-perf 2>/dev/null || true
+	elif [ -d /etc/sysctl.d ] && [ ! -f /etc/sysctl.d/99-meridian-router-perf.conf ]; then
+		cat > /etc/sysctl.d/99-meridian-router-perf.conf <<EOF
+net.core.rmem_max = $_rpt_max
+net.core.wmem_max = $_rpt_max
+net.core.rmem_default = $_rpt_def
+net.core.wmem_default = $_rpt_def
+net.core.netdev_max_backlog = $_rpt_bl
+net.ipv4.tcp_slow_start_after_idle = 0
+EOF
+	fi
+}
 white_home_on() { [ "$(state_get mode)" = "white" ]; }
 white_home_rules() {
 	_whr_chain="${1:?white_home_rules: нужна цепочка-получатель}"
@@ -1312,6 +1359,13 @@ white_home_rules() {
 	for _hdds in $(dns_direct_sets); do
 		set_exists "$_hdds" && _whr_dd="$_whr_dd $_hdds"
 	done
+	# Fastpath: reply packets and already-classified ESTABLISHED VPN flows bypass all per-subnet & ipset lookups
+	echo "-A $_whr_chain -m conntrack --ctdir REPLY -j MARK --set-xmark 0x0/$MASK"
+	echo "-A $_whr_chain -m conntrack --ctdir REPLY -j RETURN"
+	if [ ! -r /proc/net/ip_tables_matches ] || grep -qx connmark /proc/net/ip_tables_matches 2>/dev/null; then
+		echo "-A $_whr_chain -m conntrack --ctstate RELATED,ESTABLISHED -m connmark --mark $MARK/$MASK -j MARK --set-xmark $MARK/$MASK"
+		echo "-A $_whr_chain -m conntrack --ctstate RELATED,ESTABLISHED -m connmark --mark $MARK/$MASK -j RETURN"
+	fi
 	for _hn in $(home_nets); do
 		for _hr in $_whr_kd; do
 			echo "-A $_whr_chain -s $_hn -d $_hr -j MARK --set-xmark $MARK/$MASK"
@@ -1431,6 +1485,7 @@ white_home_apply() {
 		}
 	fi
 	state_set_white_chain_ok yes
+	router_perf_tune
 	return 0
 }
 white_home_all_names() {
@@ -1601,6 +1656,7 @@ white_home_tail_ok() {
 	_wht_active=$(white_home_active_chain) || return 1
 	_wht_have=$(ipt -S "$_wht_active" 2>/dev/null)
 	[ -n "$_wht_have" ] || return 1
+	printf '%s\n' "$_wht_have" | grep -qF -- "-A $_wht_active -m conntrack --ctdir REPLY -j RETURN" || return 1
 	for _wht_n in $(home_nets); do
 		printf '%s\n' "$_wht_have" | grep -qF -- "-A $_wht_active -s $_wht_n -j MARK --set-xmark $MARK/$MASK" || return 1
 		printf '%s\n' "$_wht_have" | grep -qF -- "-A $_wht_active -s $_wht_n -j CONNMARK --save-mark --nfmask $MASK --ctmask $MASK" || return 1
@@ -5129,6 +5185,7 @@ cmd_on() {
 	rules_ip_apply
 	cloud_off || { cloud_set_build quick && cloud_apply; } >/dev/null 2>&1
 	offload_disable
+	router_perf_tune
 	fastnat_prop_notice
 	hook_install || say "предупреждение: крючок $HOOK не установлен — правила не переживут пересборку netfilter"
 	cron_install || say "предупреждение: периодика не установлена — минутная проверка не идёт, см. лог"
@@ -5463,6 +5520,7 @@ cmd_ensure() {
 		return 0
 	}
 	_ENSURE_LOCKED=1
+	router_perf_tune
 	dns_status_cache_refresh
 	hod_plyus "$ENSURERUNS"
 	if have iptables && have ipset; then
@@ -5511,6 +5569,7 @@ cmd_ensure() {
 	case "$_dedup" in ''|*[!0-9]*) _dedup=0 ;; esac
 	[ "$_dedup" -gt 0 ] && WHAT="$WHAT снято лишних копий: $_dedup;"
 	offload_disable && WHAT="$WHAT разгрузка выключена;"
+	router_perf_tune
 	rules_apply
 	case $? in
 		0) WHAT="$WHAT правила;" ;;
