@@ -117,6 +117,29 @@ fi
 NTP_IPS="132.163.97.1 132.163.97.2 132.163.97.3 162.159.200.1 85.21.78.8"
 NTP_HOSTS="ru.pool.ntp.org pool.ntp.org time.google.com"
 
+# 26.12.2026: на Entware /opt/var/log лежит на внутренней NAND-флеш (UBIFS),
+# а клиент пишет строку [СТАТИСТИКА] каждые 20 сек (~4320 записей/сутки).
+# Когда QWDTT_LOG не переопределён тестом, уводим горячий файл в tmpfs (/tmp/meridian.log)
+# и оставляем симлинки /opt/var/log/qwdtt.log и /opt/var/log/meridian.log -> /tmp/meridian.log,
+# чтобы панель, meridian-ctl и диагностика читали те же пути с нулевым износом флеша.
+ensure_tmpfs_log() {
+	[ -n "${QWDTT_LOG:-}" ] && return 0
+	[ -d /tmp ] && [ -w /tmp ] || return 0
+	_tl="/tmp/meridian.log"
+	mkdir -p /opt/var/log 2>/dev/null
+	if [ -f /opt/var/log/qwdtt.log ] && [ ! -L /opt/var/log/qwdtt.log ]; then
+		tail -200 /opt/var/log/qwdtt.log >> "$_tl" 2>/dev/null || true
+		rm -f /opt/var/log/qwdtt.log 2>/dev/null
+	fi
+	[ -L /opt/var/log/qwdtt.log ] || ln -sf "$_tl" /opt/var/log/qwdtt.log 2>/dev/null || true
+	if [ -e /opt/var/log/meridian.log ] && [ ! -L /opt/var/log/meridian.log ]; then
+		tail -200 /opt/var/log/meridian.log >> "$_tl" 2>/dev/null || true
+		rm -f /opt/var/log/meridian.log 2>/dev/null
+	fi
+	[ -L /opt/var/log/meridian.log ] || ln -sf "$_tl" /opt/var/log/meridian.log 2>/dev/null || true
+	[ -f "$_tl" ] || : > "$_tl" 2>/dev/null || true
+}
+
 rotate_log() {
 	[ -f "$LOG" ] || return 0
 	SIZE_KB=$(( $(wc -c < "$LOG" 2>/dev/null || echo 0) / 1024 ))
@@ -128,8 +151,10 @@ rotate_log() {
 		# клиента, а место на флеше занято невидимо (du не видит, df
 		# видит). Ровно так получилась дыра 22:00-08:39 в ночь на
 		# 14.08.2026 при полностью живом туннеле.
-		tail -200 "$LOG" > "$LOG.tmp" 2>/dev/null && cat "$LOG.tmp" > "$LOG"
-		rm -f "$LOG.tmp"
+		_rtmp="/tmp/meridian.log.rot.$$"
+		[ -w /tmp ] || _rtmp="$LOG.tmp"
+		tail -200 "$LOG" > "$_rtmp" 2>/dev/null && cat "$_rtmp" > "$LOG"
+		rm -f "$_rtmp"
 		echo "$(date): лог обрезан (был ${SIZE_KB}KB, лимит ${LOG_MAX_KB}KB)" >> "$LOG"
 	fi
 }
@@ -1379,6 +1404,7 @@ start() {
 	mt_sync_mode
 	if is_running; then echo "уже запущен"; return 0; fi
 	mkdir -p "$(dirname "$LOG")" "$(dirname "$PIDF")"
+	ensure_tmpfs_log
 	rotate_log
 	# Отметка «доставка уже пробовала» относится к ТЕКУЩЕМУ старту — сбрасываем её
 	# здесь, иначе на следующем старте сообщение соврёт про попытку, которой ещё не было.
