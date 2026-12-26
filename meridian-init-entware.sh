@@ -138,6 +138,18 @@ ensure_tmpfs_log() {
 	fi
 	[ -L /opt/var/log/meridian.log ] || ln -sf "$_tl" /opt/var/log/meridian.log 2>/dev/null || true
 	[ -f "$_tl" ] || : > "$_tl" 2>/dev/null || true
+	# 26.12.2026 (Wave 14): уводим остальные горячие логи в tmpfs для снижения износа UBIFS NAND
+	for _lf in meridian-dns.log meridian-route.log qwdtt-web.log meridian-antidpi.log meridian-kmod-watch.log; do
+		_op="/opt/var/log/$_lf"
+		_tp="/tmp/$_lf"
+		if [ -f "$_op" ] && [ ! -L "$_op" ]; then
+			tail -100 "$_op" >> "$_tp" 2>/dev/null || true
+			rm -f "$_op" 2>/dev/null
+		fi
+		[ -L "$_op" ] || ln -sf "$_tp" "$_op" 2>/dev/null || true
+		[ -f "$_tp" ] || : > "$_tp" 2>/dev/null || true
+		[ -f "${_op}.1" ] && [ ! -L "${_op}.1" ] && rm -f "${_op}.1" 2>/dev/null || true
+	done
 }
 
 rotate_log() {
