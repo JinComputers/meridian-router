@@ -802,7 +802,15 @@ launch_now() {
 			RAW_HOST=$(echo "$PEER" | cut -d: -f1)
 			RAW_PEER_ACTUAL="${RAW_HOST}:56004"
 		fi
-		"$BIN" -mode raw -tun "${RAW_TUN:-meridian}" -peer "$RAW_PEER_ACTUAL" -password "$PASSWORD" -vk "$VK_HASHES" -vk-anon-path "${ANON_PATH:-vkcalls}" -n "${N:-24}" -device-id "$DEVICE_ID" < /dev/null >> "$LOG" 2>&1 &
+		# 26.12.2026 (Wave 17): на Keenetic с OpkgTun0 (opkgtun0) порт 56005 без DTLS
+		# в kmod.go упирается в tunExists("opkgtun0") и падает в userspace Go (~42 Мбит/с),
+		# тогда как 443 DTLS цепляется к opkgtun0 в режиме ядра (4 слота). Если явный
+		# DIRECT_NOTLS не задан в конфиге — отключаем noTLS для v3 на opkgtun0.
+		_KMOD_NOTLS_FLAG=""
+		if [ "${RAW_TUN:-meridian}" = "opkgtun0" ] && [ -f /opt/var/lib/meridian-kmod/v3-installed ] && [ -z "${DIRECT_NOTLS:-}" ]; then
+			_KMOD_NOTLS_FLAG="-direct-notls 0"
+		fi
+		"$BIN" -mode raw -tun "${RAW_TUN:-meridian}" -peer "$RAW_PEER_ACTUAL" -password "$PASSWORD" -vk "$VK_HASHES" -vk-anon-path "${ANON_PATH:-vkcalls}" -n "${N:-24}" -device-id "$DEVICE_ID" $_KMOD_NOTLS_FLAG < /dev/null >> "$LOG" 2>&1 &
 		echo $! > "$PIDF"
 		echo "$(date): запущен в режиме RAW, peer=$RAW_PEER_ACTUAL tun=${RAW_TUN:-meridian}" >> "$LOG"
 		# Группы MagiTrickle переводим на наш tun не здесь, а в фоне — только
