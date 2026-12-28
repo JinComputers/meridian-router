@@ -1100,7 +1100,7 @@ ot_prio_celevoj() { # нужный приоритет; 1000, если чужих
 	_pc_t=$((_pc_p - 100)); [ "$_pc_t" -gt 1000 ] && _pc_t=1000; [ "$_pc_t" -lt 1 ] && _pc_t=1
 	echo "$_pc_t"
 }
-ot_default_na_tun() { ip route show default 2>/dev/null | grep -q "dev $OT_DEV"; } # основной выход ведёт в наш туннель
+ot_default_na_tun() { ip route show default 2>/dev/null | awk -v d="$OT_DEV" 'NR==1 { for (i=1;i<NF;i++) if ($i=="dev" && $(i+1)==d) f=1 } END { exit(f ? 0 : 1) }'; } # основной выход (только NR==1) ведёт в наш туннель
 ot_wait_default_left() {
 	_wdl_max="${1:-6}"; _wdl_i=0
 	while ot_default_na_tun && [ "$_wdl_i" -lt "$_wdl_max" ]; do _wdl_i=$((_wdl_i + 1)); sleep 1; done
