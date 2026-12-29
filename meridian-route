@@ -75,7 +75,10 @@ log() {
 		_LOG_SZ_CHECKED=1
 		if [ -f "$LOG" ]; then
 			SZ=$(wc -c < "$LOG" 2>/dev/null || echo 0)
-			[ "$SZ" -gt "$LOG_MAX" ] 2>/dev/null && mv -f "$LOG" "$LOG.1" 2>/dev/null
+			if [ "$SZ" -gt "$LOG_MAX" ] 2>/dev/null; then
+				cp -f "$LOG" "$LOG.1" 2>/dev/null || true
+				: > "$LOG" 2>/dev/null || true
+			fi
 		fi
 	fi
 	echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null

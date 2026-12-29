@@ -9,6 +9,9 @@ case "$_mem_kb" in ''|*[!0-9]*) _mem_kb=0 ;; esac
 if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 200000 ]; then
 	[ -n "${GOGC:-}" ] || export GOGC=50
 	[ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=24MiB
+elif [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 300000 ]; then
+	[ -n "${GOGC:-}" ] || export GOGC=75
+	[ -n "${GOMEMLIMIT:-}" ] || export GOMEMLIMIT=32MiB
 fi
 LOG="${QWDTT_LOG:-/opt/var/log/qwdtt.log}"; PIDF="${QWDTT_PIDF:-/opt/var/run/qwdtt.pid}"
 PENDF="/opt/var/run/qwdtt.pending.pid"
@@ -185,7 +188,7 @@ ensure_tmpfs_log() {
 	[ -L /opt/var/log/meridian.log ] || ln -sf "$_tl" /opt/var/log/meridian.log 2>/dev/null || true
 	[ -f "$_tl" ] || : > "$_tl" 2>/dev/null || true
 	# 26.12.2026 (Wave 14): уводим остальные горячие логи в tmpfs для снижения износа UBIFS NAND
-	for _lf in meridian-dns.log meridian-route.log qwdtt-web.log meridian-antidpi.log meridian-kmod-watch.log; do
+	for _lf in meridian-dns.log meridian-route.log qwdtt-web.log meridian-antidpi.log meridian-kmod-watch.log qwdtt-probe.log; do
 		_op="/opt/var/log/$_lf"
 		_tp="/tmp/$_lf"
 		if [ -f "$_op" ] && [ ! -L "$_op" ]; then

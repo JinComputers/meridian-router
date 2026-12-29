@@ -74,7 +74,8 @@ rotate_log() {
 	case "$sz" in ''|*[!0-9]*) return 0;; esac
 	[ "$sz" -gt "$MAXBYTES" ] || return 0
 	if tail -n "$KEEPLINES" "$LOG" > "$LOG.tmp" 2>/dev/null; then
-		mv "$LOG.tmp" "$LOG" 2>/dev/null
+		cat "$LOG.tmp" > "$LOG" 2>/dev/null
+		rm -f "$LOG.tmp" 2>/dev/null
 		echo "$(ts) ROTATE лог обрезан до $KEEPLINES строк (было $sz Б)" >> "$LOG"
 	else
 		rm -f "$LOG.tmp" 2>/dev/null

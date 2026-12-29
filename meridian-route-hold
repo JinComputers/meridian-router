@@ -99,6 +99,20 @@ fi
 
 logger -t meridian-route-hold "старт: правило $PREF, таблица $TABLE, интерфейс $IFACE"
 
+client_running() {
+    if command -v pidof >/dev/null 2>&1; then
+        pidof meridian-kmod-client qwdtt meridian >/dev/null 2>&1 && return 0
+    fi
+    for _pf in /proc/[0-9]*/cmdline; do
+        [ -r "$_pf" ] || continue
+        _a0=$(tr '\0' '\n' < "$_pf" 2>/dev/null | head -n 1)
+        case "$_a0" in
+            */meridian-kmod-client|*/qwdtt|*/meridian) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 while :; do
     if [ "$IP_RULE" = "0" ]; then
         :
@@ -116,10 +130,18 @@ while :; do
     if [ -n "$POL_TIP" ]; then
         ip route replace "$POL_TIP" default table "$TABLE" metric "$MET_HOLD" 2>/dev/null
     fi
-    if ip link show "$IFACE" >/dev/null 2>&1; then
-        # ЗАМЕНА, А НЕ «СНЯТЬ И ПОСТАВИТЬ»: replace атомарен, состояния
-        # «правило есть, назначения нет» не существует ни в одно мгновение.
-        ip route replace default dev "$IFACE" table "$TABLE" metric "$MET_TUN" 2>/dev/null
+    if client_running; then
+        if ip link show "$IFACE" 2>/dev/null | grep -q 'UP' && \
+           ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q 'inet '; then
+            # ЗАМЕНА, А НЕ «СНЯТЬ И ПОСТАВИТЬ»: replace атомарен, состояния
+            # «правило есть, назначения нет» не существует ни в одно мгновение.
+            ip route replace default dev "$IFACE" table "$TABLE" metric "$MET_TUN" 2>/dev/null
+        fi
+    elif [ ! -f /tmp/meridian.stopping ] && [ ! -f /var/run/meridian.stopping ]; then
+        ip route del default dev "$IFACE" table "$TABLE" 2>/dev/null || true
+        if ip link show "$IFACE" >/dev/null 2>&1; then
+            ip link delete "$IFACE" 2>/dev/null || true
+        fi
     fi
     sleep "$PAUZA"
 done

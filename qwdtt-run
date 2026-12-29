@@ -106,6 +106,10 @@ if [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 200000 ]; then
     [ -n "${GOGC:-}" ] || GOGC=50
     [ -n "${GOMEMLIMIT:-}" ] || GOMEMLIMIT=24MiB
     export GOGC GOMEMLIMIT
+elif [ "$_mem_kb" -gt 0 ] && [ "$_mem_kb" -lt 300000 ]; then
+    [ -n "${GOGC:-}" ] || GOGC=75
+    [ -n "${GOMEMLIMIT:-}" ] || GOMEMLIMIT=32MiB
+    export GOGC GOMEMLIMIT
 fi
 exec "$BIN" \
     -mode raw \
