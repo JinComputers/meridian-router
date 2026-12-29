@@ -1756,10 +1756,15 @@ klyuch_proverit() {
 	if meridian_api_select; then
 		_kq="$KLYUCH_URL?key=$PASSWORD"
 		case "${DEVICE_ID:-}" in ""|*[!A-Za-z0-9_-]*) ;; *) _kq="$_kq&device_id=$DEVICE_ID" ;; esac
+		_hw=""
+		if [ -n "${HW_ID_FILE:-}" ] && [ -r "$HW_ID_FILE" ]; then
+			_hw=$(head -n1 "$HW_ID_FILE" 2>/dev/null | tr -d '\r\n ')
+		fi
+		case "$_hw" in ""|*[!0-9a-f]*) ;; *) _kq="$_kq&hw=$_hw" ;; esac
 		if _kr=$(meridian_api_request 20 "$_kq" 2>/dev/null); then
 			KLYUCH_OTVET=$(printf '%s\n' "$_kr" | meridian_api_answer key) || KLYUCH_OTVET=""
 		fi
-		_kq=""; _kr=""
+		_kq=""; _kr=""; _hw=""
 	fi
 	if [ -z "$KLYUCH_OTVET" ]; then
 		etap "Ключ не проверен. Не удалось получить актуальный ответ сервера. Продолжаю установку, панель проверит ключ после запуска."

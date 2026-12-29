@@ -81,6 +81,52 @@ if [ -z "$DEVICE_ID" ]; then
 	[ -f "$(dirname "$CONF")/.device_id" ] || { echo "$DEVICE_ID" > "$(dirname "$CONF")/.device_id" 2>/dev/null && chmod 600 "$(dirname "$CONF")/.device_id" 2>/dev/null; }
 fi
 
+# Auto-create .hw_id (32 hex from sha256("meridian-hw-v1:<mac>")) if missing so
+# AUTH carries hw=<id> on reinstall without manual intervention (Wave 22B).
+meridian_hw_id_init() {
+	_sn="${MERIDIAN_SYSNET:-/sys/class/net}"
+	_mac=""
+	for _n in br0 br-lan eth0 eth1 lan wan; do
+		[ -r "$_sn/$_n/address" ] || continue
+		_m=$(cat "$_sn/$_n/address" 2>/dev/null | tr 'A-F' 'a-f' | tr -d ' \r\n')
+		case "$_m" in ""|00:00:00:00:00:00) continue ;; esac
+		_mac="$_m"; break
+	done
+	if [ -z "$_mac" ]; then
+		for _p in "$_sn"/*; do
+			_n=${_p##*/}
+			case "$_n" in lo|tun*|tap*|opkgtun*|meridian*|wg*|docker*|veth*|sit*|ip6*|gre*|ifb*|dummy*|bond*|teql*|ppp*|nlmon*|'*') continue ;; esac
+			[ -r "$_p/address" ] || continue
+			_m=$(cat "$_p/address" 2>/dev/null | tr 'A-F' 'a-f' | tr -d ' \r\n')
+			case "$_m" in ""|00:00:00:00:00:00) continue ;; esac
+			_mac="$_m"; break
+		done
+	fi
+	[ -n "$_mac" ] || return 1
+	_h=""
+	if command -v sha256sum >/dev/null 2>&1; then
+		_h=$(printf '%s' "meridian-hw-v1:$_mac" | sha256sum 2>/dev/null | cut -c1-32)
+	elif command -v md5sum >/dev/null 2>&1; then
+		_h=$(printf '%s' "meridian-hw-v1:$_mac" | md5sum 2>/dev/null | cut -c1-32)
+	fi
+	case "$_h" in *[!0-9a-f]*|"") return 1 ;; esac
+	[ "$(printf '%s' "$_h" | wc -c | tr -d ' ')" = 32 ] || return 1
+	printf '%s\n' "$_h"
+}
+if [ ! -s /opt/etc/meridian/.hw_id ]; then
+	_hw_init=$(meridian_hw_id_init 2>/dev/null) || _hw_init=""
+	if [ -n "$_hw_init" ]; then
+		mkdir -p /opt/etc/meridian 2>/dev/null || true
+		if echo "$_hw_init" > /opt/etc/meridian/.hw_id 2>/dev/null; then
+			chmod 600 /opt/etc/meridian/.hw_id 2>/dev/null || true
+		fi
+	fi
+fi
+_conf_dir=$(dirname "$CONF")
+if [ "$_conf_dir" != "/opt/etc/meridian" ] && [ ! -s "$_conf_dir/.hw_id" ] && [ -s /opt/etc/meridian/.hw_id ]; then
+	cp /opt/etc/meridian/.hw_id "$_conf_dir/.hw_id" 2>/dev/null && chmod 600 "$_conf_dir/.hw_id" 2>/dev/null || true
+fi
+
 # РЕЖИМ КЛИЕНТА — ВИДИМОЙ СТРОКОЙ В КОНФИГЕ, А НЕ ПОДРАЗУМЕВАЕМЫМ УМОЛЧАНИЕМ.
 #
 # 20.09.2026 это стоило дня и двенадцати абонентов. Строку MODE в конфиг не
@@ -802,12 +848,32 @@ launch_now() {
 			RAW_HOST=$(echo "$PEER" | cut -d: -f1)
 			RAW_PEER_ACTUAL="${RAW_HOST}:56004"
 		fi
-		# 26.12.2026 (Wave 17): на Keenetic с OpkgTun0 (opkgtun0) порт 56005 без DTLS
-		# в kmod.go упирается в tunExists("opkgtun0") и падает в userspace Go (~42 Мбит/с),
-		# тогда как 443 DTLS цепляется к opkgtun0 в режиме ядра (4 слота). Если явный
-		# DIRECT_NOTLS не задан в конфиге — отключаем noTLS для v3 на opkgtun0.
+		# 26.12.2026 (Wave 17 / Wave 22B): на Keenetic с OpkgTun0 (opkgtun0) порт 56005 без DTLS
+		# в старом kmod.go (< 4.3.38) упирался в tunExists("opkgtun0") и падал в userspace Go.
+		# В Wave 22B (>= 4.3.38) kmod.go сам удаляет/перехватывает ничейный TUN и открывает 1 слот
+		# на :56005, поэтому обходной -direct-notls 0 оставляем только для CLIENT_VER < 4.3.38.
 		_KMOD_NOTLS_FLAG=""
-		if [ "${RAW_TUN:-meridian}" = "opkgtun0" ] && [ -f /opt/var/lib/meridian-kmod/v3-installed ] && [ -z "${DIRECT_NOTLS:-}" ]; then
+		_cv="${CLIENT_VER:-}"
+		if [ -z "$_cv" ] && [ -x "$BIN" ]; then
+			_cv=$("$BIN" -version 2>/dev/null | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1)
+		fi
+		_need_notls_wa=0
+		if [ -z "$_cv" ]; then
+			_need_notls_wa=1
+		else
+			_cv_maj=$(echo "$_cv" | cut -d. -f1)
+			_cv_min=$(echo "$_cv" | cut -d. -f2)
+			_cv_pat=$(echo "$_cv" | cut -d. -f3 | sed 's/[^0-9].*//')
+			case "$_cv_maj:$_cv_min:$_cv_pat" in
+				*[!0-9:]*) _need_notls_wa=1 ;;
+				*)
+					[ "$_cv_maj" -lt 4 ] 2>/dev/null && _need_notls_wa=1
+					[ "$_cv_maj" -eq 4 ] && [ "$_cv_min" -lt 3 ] 2>/dev/null && _need_notls_wa=1
+					[ "$_cv_maj" -eq 4 ] && [ "$_cv_min" -eq 3 ] && [ "${_cv_pat:-0}" -lt 38 ] 2>/dev/null && _need_notls_wa=1
+					;;
+			esac
+		fi
+		if [ "${RAW_TUN:-meridian}" = "opkgtun0" ] && [ -f /opt/var/lib/meridian-kmod/v3-installed ] && [ -z "${DIRECT_NOTLS:-}" ] && [ "$_need_notls_wa" = 1 ]; then
 			_KMOD_NOTLS_FLAG="-direct-notls 0"
 		fi
 		"$BIN" -mode raw -tun "${RAW_TUN:-meridian}" -peer "$RAW_PEER_ACTUAL" -password "$PASSWORD" -vk "$VK_HASHES" -vk-anon-path "${ANON_PATH:-vkcalls}" -n "${N:-24}" -device-id "$DEVICE_ID" $_KMOD_NOTLS_FLAG < /dev/null >> "$LOG" 2>&1 &
@@ -1597,16 +1663,23 @@ fajl_mtime() {
 storozh_sejchas() { echo "${STOROZH_SEJCHAS:-$(date +%s)}"; }
 # storozh_svyaz — есть ли связь через туннель: ответ шлюза, запасным — 8.8.8.8. Любой ответ = есть.
 storozh_svyaz() {
-	# 5.92: держим точечный /32-маршрут до шлюза внутри туннеля (нужен после no ip global на Keenetic).
-	if ip -4 addr show dev "$1" 2>/dev/null | grep -q 'inet 10\.77\.'; then
-		ip route replace 10.77.77.1/32 dev "$1" 2>/dev/null || true
+	_ss_gw=""
+	_ss_cidr=$(ip -o -4 addr show dev "$1" 2>/dev/null | awk '{print $4; exit}')
+	case "$_ss_cidr" in
+		10.77.*) _ss_gw="10.77.77.1" ;;
+		10.78.*) _ss_gw="10.78.77.1" ;;
+		10.229.86.*) _ss_gw="10.229.86.1" ;;
+		10.*)
+			_ss_gw=$(echo "$_ss_cidr" | awk -F'[./]' '{printf "%s.%s.%s.1",$1,$2,$3}')
+			;;
+	esac
+	# 5.96: держим точечный /32-маршрут до вычисленного шлюза внутри туннеля (включая Ригу 10.229.86.1).
+	if [ -n "$_ss_gw" ]; then
+		ip route replace "$_ss_gw/32" dev "$1" 2>/dev/null || true
+		ping -c 3 -W 3 -I "$1" "$_ss_gw" >/dev/null 2>&1 && return 0
 	fi
-	if ip -4 addr show dev "$1" 2>/dev/null | grep -q 'inet 10\.78\.'; then
-		ip route replace 10.78.77.1/32 dev "$1" 2>/dev/null || true
-	fi
-	ping -c 3 -W 3 -I "$1" "$STOROZH_SHLYUZ" >/dev/null 2>&1 && return 0
-	if ip -4 addr show dev "$1" 2>/dev/null | grep -q 'inet 10\.78\.'; then
-		ping -c 3 -W 3 -I "$1" 10.78.77.1 >/dev/null 2>&1 && return 0
+	if [ -n "$STOROZH_SHLYUZ" ] && [ "$STOROZH_SHLYUZ" != "$_ss_gw" ]; then
+		ping -c 2 -W 3 -I "$1" "$STOROZH_SHLYUZ" >/dev/null 2>&1 && return 0
 	fi
 	ping -c 2 -W 5 -I "$1" 8.8.8.8 >/dev/null 2>&1
 }
