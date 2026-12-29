@@ -853,10 +853,11 @@ launch_now() {
 		# В Wave 22B (>= 4.3.38) kmod.go сам удаляет/перехватывает ничейный TUN и открывает 1 слот
 		# на :56005, поэтому обходной -direct-notls 0 оставляем только для CLIENT_VER < 4.3.38.
 		_KMOD_NOTLS_FLAG=""
-		_cv="${CLIENT_VER:-}"
-		if [ -z "$_cv" ] && [ -x "$BIN" ]; then
+		_cv=""
+		if [ -x "$BIN" ]; then
 			_cv=$("$BIN" -version 2>/dev/null | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1)
 		fi
+		[ -n "$_cv" ] || _cv="${CLIENT_VER:-}"
 		_need_notls_wa=0
 		if [ -z "$_cv" ]; then
 			_need_notls_wa=1

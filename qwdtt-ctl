@@ -1084,7 +1084,19 @@ ot_prio_drugih() { # минимальный `ip global` среди подклю�
 	} | awk 'NF && $1 ~ /^[0-9]+$/ && $1+0 > 0 { n=$1+0; if (min == "" || n < min) min=n } END{ if (min != "") print min }'
 }
 ot_prio_tekuschij() { # приоритет нашего подключения сейчас (пусто — не задан / no ip global)
-	ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}'
+	_opt_p=$(ot_ndmc "show running-config" | awk -v me="$OT_ID" '
+		/^interface /{i=$2}
+		i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}
+		i == me && /^[ \t]+ip global[ \t]*$/{print 32767; exit}
+	')
+	if [ -z "$_opt_p" ]; then
+		_opt_r=$(ot_rci)
+		if printf '%s\n' "$_opt_r" | grep -q '^  "global": true'; then
+			_opt_p=$(printf '%s\n' "$_opt_r" | sed -n 's/^  "priority": \([0-9][0-9]*\).*/\1/p' | head -n 1)
+			[ -n "$_opt_p" ] || _opt_p=32767
+		fi
+	fi
+	[ -n "$_opt_p" ] && echo "$_opt_p"
 }
 ot_policy_ispolzuet() { # используется ли OpkgTun0 в пользовательской ip policy (permit global OpkgTun0)
 	ot_ndmc "show running-config" | awk -v me="$OT_ID" '
@@ -1100,18 +1112,21 @@ ot_prio_celevoj() { # нужный приоритет; 1000, если чужих
 	_pc_t=$((_pc_p - 100)); [ "$_pc_t" -gt 1000 ] && _pc_t=1000; [ "$_pc_t" -lt 1 ] && _pc_t=1
 	echo "$_pc_t"
 }
-ot_default_na_tun() { ip route show default 2>/dev/null | grep -q "dev $OT_DEV"; } # основной выход ведёт в наш туннель
+ot_default_na_tun() { ip route show default 2>/dev/null | awk -v d="$OT_DEV" 'NR==1 { for (i=1;i<NF;i++) if ($i=="dev" && $(i+1)==d) f=1 } END { exit(f ? 0 : 1) }'; } # основной выход (только NR==1) ведёт в наш туннель
 ot_wait_default_left() {
 	_wdl_max="${1:-6}"; _wdl_i=0
 	while ot_default_na_tun && [ "$_wdl_i" -lt "$_wdl_max" ]; do _wdl_i=$((_wdl_i + 1)); sleep 1; done
 	! ot_default_na_tun
 }
-ot_gw_route() { # 5.92: после no ip global прошивка убирает маршрут до шлюза туннеля из main — держим точечный /32-маршрут в dev $OT_DEV
+ot_gw_route() { # 5.92+: после no ip global прошивка убирает маршрут до шлюза туннеля из main — держим точечный /32-маршрут в dev $OT_DEV
 	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.77\.'; then
 		ip route replace 10.77.77.1/32 dev "$OT_DEV" 2>/dev/null || true
 	fi
 	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.78\.'; then
 		ip route replace 10.78.77.1/32 dev "$OT_DEV" 2>/dev/null || true
+	fi
+	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.229\.'; then
+		ip route replace 10.229.86.1/32 dev "$OT_DEV" 2>/dev/null || true
 	fi
 }
 ot_prio_proverka() { # убрать основной выход из туннеля: понизить ip global -> 1 -> no ip global (если не в ip policy); на высокий не откатывать
@@ -1120,7 +1135,22 @@ ot_prio_proverka() { # убрать основной выход из тунне�
 	case "$_pp_c" in
 		''|*[!0-9]*)
 			ot_gw_route
-			[ "$_pp_na" = 1 ] && ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+			if [ "$_pp_na" = 1 ]; then
+				if ! ot_policy_ispolzuet; then
+					ot_cmd "interface $OT_ID no ip global" >/dev/null 2>&1 || true
+					ot_wait_default_left 4 || true
+				fi
+				if ot_default_na_tun && ip route show default 2>/dev/null | grep -qv "dev $OT_DEV"; then
+					ip route del default dev "$OT_DEV" 2>/dev/null || true
+				fi
+				ot_gw_route
+				if ot_default_na_tun; then
+					ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+				else
+					[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save" >/dev/null 2>&1 || true
+					ot_say "ГОТОВО: петля основного выхода через $OT_DEV снята"
+				fi
+			fi
 			return 0
 			;;
 	esac
@@ -1418,7 +1448,7 @@ transport_perezapusk() {
 PEER_APIS="${QWDTT_PEER_APIS:-https://cdn.jincomputers.win https://api-ru.meridianvpn.org https://api-fr.meridianvpn.org}"
 # Встроенный подписанный каталог catalog-v1.json (sequence=1, kid=catalog-signing-key-1) —
 # резервный список входов при недоступности внешнего API /v1/params.
-CATALOG_V1_HOSTS="${QWDTT_CATALOG_HOSTS:-62.76.231.231 31.76.11.41 193.47.42.65 138.124.78.252}"
+CATALOG_V1_HOSTS="${QWDTT_CATALOG_HOSTS:-31.77.8.233 31.77.15.49 80.66.72.138 193.47.42.65 138.124.78.252}"
 PEER_API_PIN="${QWDTT_PEER_PIN:-sha256//bYxJBY7Uhz34CkyyssvHci+ihjsypwu//acXo1fsIbw=}"
 PEER_STAMP="${QWDTT_PEER_STAMP:-/opt/var/run/qwdtt-peer-refresh.stamp}"
 PEER_LOCK="${QWDTT_PEER_LOCK:-${RUNTMP:-/tmp/qwdtt-run}/peer-refresh.lock}"
@@ -1491,11 +1521,18 @@ peer_http() (
 	esac
 	set --
 	case "$_pg_base" in *:21947) set -- --pinnedpubkey "$PEER_API_PIN" ;; esac
-	_pg_out=$(printf 'url = "%s"\n' "$_pg_url" | \
-		curl -q -gsS --proto '=https' --retry 0 --max-redirs 0 --max-filesize 32768 -m "$_pg_timeout" "$@" \
-		-H "X-Meridian-Platform: router" -H "X-Meridian-Version: router-ctl" -w '\n%{http_code}' -K - 2>/dev/null) || exit 1
-	[ "$(printf '%s\n' "$_pg_out" | tail -n 1)" = 200 ] || exit 1
-	printf '%s\n' "$_pg_out" | sed '$d'
+	if command -v curl >/dev/null 2>&1; then
+		_pg_out=$(printf 'url = "%s"\n' "$_pg_url" | \
+			curl -q -gsS --proto '=https' --retry 0 --max-redirs 0 --max-filesize 32768 -m "$_pg_timeout" "$@" \
+			-H "X-Meridian-Platform: router" -H "X-Meridian-Version: router-ctl" -w '\n%{http_code}' -K - 2>/dev/null) || exit 1
+		[ "$(printf '%s\n' "$_pg_out" | tail -n 1)" = 200 ] || exit 1
+		printf '%s\n' "$_pg_out" | sed '$d'
+	elif command -v wget >/dev/null 2>&1; then
+		case "$_pg_base" in *:21947) exit 1 ;; esac
+		wget -qO- -T "$_pg_timeout" --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+	else
+		exit 1
+	fi
 )
 peer_origin() (
 	set -f
@@ -1519,7 +1556,9 @@ peer_cmd() {
 	_pr_dry=0; _pr_force=0
 	for _pa in "$@"; do case "$_pa" in --dry) _pr_dry=1 ;; --force) _pr_force=1 ;; *) echo "неизвестный ключ: $_pa"; return 2 ;; esac; done
 	[ -n "${PASSWORD:-}" ] && [ -n "${PEER:-}" ] || { peer_say "в настройках нет PASSWORD или PEER — менять нечего"; return 1; }
-	command -v curl >/dev/null 2>&1 || { peer_say "нет curl — адрес входа не обновить (opkg install curl)"; return 1; }
+	if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1 && [ -z "${CATALOG_V1_HOSTS:-}" ]; then
+		peer_say "нет curl/wget — адрес входа не обновить"; return 1
+	fi
 	mkdir -p "$(dirname "$PEER_LOCK")" 2>/dev/null
 	mkdir "$PEER_LOCK" 2>/dev/null || { peer_say "уже выполняется другой запуск — выхожу"; return 1; }
 	trap 'rmdir "$PEER_LOCK" 2>/dev/null' EXIT INT TERM HUP

@@ -1,6 +1,6 @@
 #!/bin/sh
 [ -n "$MERIDIAN_ROUTE_STATUS_PROFILE" ] && echo "status_profile: -2_script_top $(awk '{print $1}' /proc/uptime 2>/dev/null)" >&2
-VERSION="1.125"
+VERSION="1.126"
 if [ -f "/opt/etc/meridian/meridian.conf" ] && { [ ! -f "/opt/etc/qwdtt/qwdtt.conf" ] || [ "/opt/etc/meridian/meridian.conf" -ef "/opt/etc/qwdtt/qwdtt.conf" ]; }; then
 	MR_ETCDIR="/opt/etc/meridian"; MR_CONFNAME="meridian.conf"
 elif [ -f "$MR_ETCDIR/qwdtt.conf" ] || [ -d "/opt/etc/qwdtt" ]; then
@@ -4972,6 +4972,9 @@ ndms_switch_state() {
 		fi
 		echo unknown; return 0
 	fi
+	_ns=$(printf '%s\n' "$_nj" | sed -n 's/^  "state": "\([a-z]*\)".*/\1/p' | head -1)
+	if [ "$_ns" = "down" ]; then echo off; return 0; fi
+	if [ "$_ns" = "up" ]; then echo on; return 0; fi
 	_nl=$(printf '%s\n' "$_nj" | sed -n 's/^  "link": "\([a-z]*\)".*/\1/p' | head -1)
 	_nc=$(printf '%s\n' "$_nj" | sed -n 's/^  "connected": "\([a-z]*\)".*/\1/p' | head -1)
 	if [ "$_nc" = "no" ] && [ "$_nl" = "down" ]; then echo off; return 0; fi
@@ -5697,8 +5700,15 @@ cmd_nf_reapply() {
 	ROUTE_CHANGED=0
 	rules_apply    && RULES_CHANGED=1
 	rules_ip_apply && RULES_CHANGED=1
-	if iface_exists && ! route_present && ! ndms_released; then
-		route_up && ROUTE_CHANGED=1
+	if iface_exists && ! ndms_released; then
+		rm -f "$BLOCKEDMARK" 2>/dev/null
+		if ! route_present; then
+			route_up && ROUTE_CHANGED=1
+		fi
+		_nfr_tun=$(tun_name)
+		if [ -n "$_nfr_tun" ] && ! iptables -t nat -C POSTROUTING -o "$_nfr_tun" -j MASQUERADE 2>/dev/null; then
+			iptables -t nat -A POSTROUTING -o "$_nfr_tun" -j MASQUERADE 2>/dev/null && RULES_CHANGED=1
+		fi
 	fi
 	white_home_hook_restore
 	cloud_hook_restore
@@ -5711,6 +5721,7 @@ cmd_route_up() {
 	have ip || return 1
 	iface_exists || return 1
 	ndms_released && return 0
+	rm -f "$BLOCKEDMARK" 2>/dev/null
 	cloud_route_up >/dev/null 2>&1
 	route_present && return 0
 	route_up || return 1
@@ -5723,6 +5734,7 @@ cmd_on_tunnel_up() {
 	I=0
 	while [ "$I" -lt "$IFACE_WAIT" ]; do
 		if iface_exists; then
+			rm -f "$BLOCKEDMARK" 2>/dev/null
 			ndms_released || route_up || true
 			ndms_released || hold_route_present || hold_route_up
 			tunnel_observe

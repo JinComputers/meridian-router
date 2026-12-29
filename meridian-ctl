@@ -1084,7 +1084,19 @@ ot_prio_drugih() { # минимальный `ip global` среди подклю�
 	} | awk 'NF && $1 ~ /^[0-9]+$/ && $1+0 > 0 { n=$1+0; if (min == "" || n < min) min=n } END{ if (min != "") print min }'
 }
 ot_prio_tekuschij() { # приоритет нашего подключения сейчас (пусто — не задан / no ip global)
-	ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}'
+	_opt_p=$(ot_ndmc "show running-config" | awk -v me="$OT_ID" '
+		/^interface /{i=$2}
+		i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}
+		i == me && /^[ \t]+ip global[ \t]*$/{print 32767; exit}
+	')
+	if [ -z "$_opt_p" ]; then
+		_opt_r=$(ot_rci)
+		if printf '%s\n' "$_opt_r" | grep -q '^  "global": true'; then
+			_opt_p=$(printf '%s\n' "$_opt_r" | sed -n 's/^  "priority": \([0-9][0-9]*\).*/\1/p' | head -n 1)
+			[ -n "$_opt_p" ] || _opt_p=32767
+		fi
+	fi
+	[ -n "$_opt_p" ] && echo "$_opt_p"
 }
 ot_policy_ispolzuet() { # используется ли OpkgTun0 в пользовательской ip policy (permit global OpkgTun0)
 	ot_ndmc "show running-config" | awk -v me="$OT_ID" '
@@ -1106,12 +1118,15 @@ ot_wait_default_left() {
 	while ot_default_na_tun && [ "$_wdl_i" -lt "$_wdl_max" ]; do _wdl_i=$((_wdl_i + 1)); sleep 1; done
 	! ot_default_na_tun
 }
-ot_gw_route() { # 5.92: после no ip global прошивка убирает маршрут до шлюза туннеля из main — держим точечный /32-маршрут в dev $OT_DEV
+ot_gw_route() { # 5.92+: после no ip global прошивка убирает маршрут до шлюза туннеля из main — держим точечный /32-маршрут в dev $OT_DEV
 	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.77\.'; then
 		ip route replace 10.77.77.1/32 dev "$OT_DEV" 2>/dev/null || true
 	fi
 	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.78\.'; then
 		ip route replace 10.78.77.1/32 dev "$OT_DEV" 2>/dev/null || true
+	fi
+	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.229\.'; then
+		ip route replace 10.229.86.1/32 dev "$OT_DEV" 2>/dev/null || true
 	fi
 }
 ot_prio_proverka() { # убрать основной выход из туннеля: понизить ip global -> 1 -> no ip global (если не в ip policy); на высокий не откатывать
@@ -1120,7 +1135,22 @@ ot_prio_proverka() { # убрать основной выход из тунне�
 	case "$_pp_c" in
 		''|*[!0-9]*)
 			ot_gw_route
-			[ "$_pp_na" = 1 ] && ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+			if [ "$_pp_na" = 1 ]; then
+				if ! ot_policy_ispolzuet; then
+					ot_cmd "interface $OT_ID no ip global" >/dev/null 2>&1 || true
+					ot_wait_default_left 4 || true
+				fi
+				if ot_default_na_tun && ip route show default 2>/dev/null | grep -qv "dev $OT_DEV"; then
+					ip route del default dev "$OT_DEV" 2>/dev/null || true
+				fi
+				ot_gw_route
+				if ot_default_na_tun; then
+					ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+				else
+					[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save" >/dev/null 2>&1 || true
+					ot_say "ГОТОВО: петля основного выхода через $OT_DEV снята"
+				fi
+			fi
 			return 0
 			;;
 	esac
