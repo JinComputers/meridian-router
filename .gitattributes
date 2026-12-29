@@ -1,5 +1,26 @@
-* text=auto
+# Normalize text files to LF (shell scripts, Go/configs, SHA256SUMS)
+* text=auto eol=lf
 *.sh text eol=lf
-meridian-*-entware text eol=lf
-qwdtt-*-entware text eol=lf
-meridian-dns-init.sh text eol=lf
+meridian-ctl text eol=lf
+qwdtt-ctl text eol=lf
+meridian-route text eol=lf
+meridian-run text eol=lf
+qwdtt-run text eol=lf
+meridian-lan text eol=lf
+meridian-nft text eol=lf
+SHA256SUMS text eol=lf
+VERSION_* text eol=lf
+
+# Router binaries are opaque ELF/UPX files
+meridian-arm* binary
+meridian-mips* binary
+meridian-x86* binary
+meridian-dns-* binary
+meridian-antidpi-* binary
+meridian-web-* binary
+qwdtt-arm* binary
+qwdtt-mips* binary
+qwdtt-x86* binary
+qwdtt-web-* binary
+*.ko binary
+*.tar.gz binary
