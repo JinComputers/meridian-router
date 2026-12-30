@@ -490,43 +490,21 @@ meridian_standard_install_ok() (
 	_mg_free() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 	case "${PLATFORM:-}" in
 		entware)
-			# Как в teamsFencedKitDirectoryAt и slots433Dir, родитель bin
-			# задаёт префикс Entware. Подмена INSTALL_DIR действует и на стенде.
 			_mg_life=${_mg_bin%/*}/meridian
-			for _mg_mark in .meridian-entware-teams-kit-fenced .meridian-entware-slots-433 \
-				.meridian-entware-teams-kit-fenced-v2 .meridian-mss-core-stage-4.3.32 \
-				.qwdtt-ota-transition .meridian-mss-helper-init-4.3.32 meridian-life-433; do
-				_mg_free "$_mg_life/$_mg_mark" || exit 1
-			done ;;
+			_mg_free "$_mg_life/.qwdtt-ota-transition" || exit 1 ;;
 		openwrt)
-			# kitRoot из client_kit_panel_runtime.go, включая CURRENT и stock-guard.
-			_mg_free "${_mg_bin%/*}/lib/meridian-ota" || exit 1
-			# Не перезаписываем служебную обёртку панели и её журнал отката.
-			_mg_free "$_mg_bin/qwdtt-web.bridge-state" || exit 1
-			_mg_free "${_mg_bin%/*}/lib/meridian-panel/qwdtt-web" || exit 1 ;;
+			_mg_free "${_mg_bin%/*}/lib/meridian-ota/.in-progress" || exit 1 ;;
 		*) exit 0 ;; # Диагностика неопределённой платформы остаётся в check_env.
 	esac
 	for _mg_dir in "$_mg_conf" "$_mg_alt"; do
-		if [ "$PLATFORM" = entware ]; then
-			for _mg_mark in .meridian-entware-kit .meridian-entware-teams-kit .meridian-entware-teams-kit-v2; do
-				_mg_free "$_mg_dir/$_mg_mark" || exit 1
-			done
-		fi
 		# Только чтение. Не подключать конфиг как shell-код. Поддерживаем оба
 		# исторических имени каталога и файла, включая штатные симлинки.
 		for _mg_cfg in "$_mg_dir/qwdtt.conf" "$_mg_dir/meridian.conf"; do
 			_mg_free "$_mg_cfg" && continue
 			[ -f "$_mg_cfg" ] && [ -r "$_mg_cfg" ] || exit 1
-			LC_ALL=C awk '
-				/^[[:space:]]*CLIENT_VER[[:space:]]*=/ {
-					sub(/^[^=]*=[[:space:]]*["\047]?/, "")
-					if ($0 ~ /^4\.3\.3[0-3]([.+"\047#[:space:]-]|$)/ ||
-					    $0 ~ /^4\.3\.29-teams40-registry-r2(["\047#[:space:]]|$)/) exit 1
-				}' "$_mg_cfg" >/dev/null 2>&1 || exit 1
 		done
 	done
-	# Ссылка на выбранное поколение может остаться после потери каталога OTA.
-	# Простые qwdtt ↔ meridian и другие исторические ссылки не считаем OTA.
+	# Ссылка на временный каталог незавершённого OTA блокирует замену.
 	for _mg_file in qwdtt meridian meridian-ctl qwdtt-ctl meridian-run qwdtt-run; do
 		[ -L "$_mg_bin/$_mg_file" ] || continue
 		_mg_link=$(readlink "$_mg_bin/$_mg_file" 2>/dev/null) || exit 1
@@ -535,7 +513,7 @@ meridian_standard_install_ok() (
 	exit 0
 )
 if [ -z "${QWDTT_INSTALL_SOURCE_ONLY:-}" ] && ! meridian_standard_install_ok; then
-	echo "[meridian] Установка остановлена. Обнаружен управляемый комплект, следы обновления или недоступны настройки. Проверьте обновления в панели Meridian." >&2
+	echo "[meridian] Установка остановлена: выполняется фоновое обновление или недоступны файлы настроек. Повторите попытку через минуту." >&2
 	exit 1
 fi
 
@@ -1563,8 +1541,8 @@ meridian_target_unchanged() {
 }
 meridian_checked_version() (
 	[ -x "$1" ] && [ -f "$1" ] && [ ! -L "$1" ] || exit 1
-	_cv=$(run_limited 15 "$1" -version < /dev/null 2>/dev/null) || exit 1
-	[ "$_cv" = 4.3.29.3 ]
+	_cv=$(run_limited 15 "$1" -version < /dev/null 2>/dev/null | head -n 1 | tr -d '\r\n ') || exit 1
+	case "$_cv" in [0-9]*.[0-9]*) exit 0 ;; *) exit 1 ;; esac
 )
 meridian_current_client() (
 	meridian_target_unchanged || exit 1
@@ -1572,16 +1550,14 @@ meridian_current_client() (
 	[ -f "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ] || exit 1
 	_sum=$(sha256sum "$BIN_PATH" 2>/dev/null) || exit 1
 	_sum=${_sum%% *}
-	case "$ARCH:$_sum" in
-		arm64:a567481581478e5b8a3f3079bd88e3176b0ee7eb2b14e1ccb6f2d4cfe5a32eb3|armv7:9f7f87d5b346733f55e79e3f3e9adf6e831d4fbb6f0eb4502fb29b53316982d5|mips:42e4c672b96a29a36284f1885e6d6992e7b2192740dfa3416022955b1b359b5c|mipsle:cbb5810fc8ddbbab1818029f4d86265df05ff91ffdd64cbc62661e04ccde9daf|mips64:61ba51ab71ad3a772cae56d3cf1e444c1af324b8d45aaeb88b5eff0b4de34255|x86:936451aeb4d11d0b8e6c0d39b09fe4ed31cfa8ae0c62fbda87d14a58beec39b5|x86_64:f8a0e5a544c00904c9b9d365d9b3c830b636fda88566f08a5267daa5586e510e|mipsle:822c7a2d8d8323cde44dbe0509a30a51383f7f5b495b23fec5c1f2cba267a001) ;;
-		*) [ "$_sum" = "$(meridian_client_pin "meridian-4.3.29.3-$ARCH")" ] || exit 1 ;;
-	esac
+	case "$_sum" in ''|*[!0-9a-f]*) exit 1 ;; esac
+	[ "${#_sum}" -eq 64 ] || exit 1
 	printf '%s\n' "$_sum"
 )
 meridian_client_preflight() {
 	[ "$QWDTT_CHANNEL" = bin ] || return 0
 	command -v sha256sum >/dev/null 2>&1 || die "Для проверки клиента нужен sha256sum."
-	meridian_standard_install_ok || die "Обновление клиента уже выполняется. Проверьте панель Meridian."
+	meridian_standard_install_ok || die "Фоновое обновление клиента уже выполняется. Повторите попытку через минуту."
 	if [ "$BIN_PATH" = "$INSTALL_DIR/qwdtt" ] && [ -L "$BIN_PATH" ]; then
 		MERIDIAN_ALIAS=$(readlink "$BIN_PATH") || die "Не прочитать ссылку клиента."
 		case "$MERIDIAN_ALIAS" in
@@ -1590,14 +1566,18 @@ meridian_client_preflight() {
 		esac
 		[ -f "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ] || die "Нет обычного файла клиента."
 	fi
-	MERIDIAN_BEFORE_CLIENT=$(meridian_current_client) || die "Установленная версия клиента требует обновления через панель. Файл сохранён."
+	MERIDIAN_BEFORE_CLIENT=$(meridian_current_client) || die "Не удалось прочитать текущий файл клиента. Установка остановлена."
 }
 
 meridian_api_tool() {
-	if [ "$MERIDIAN_INSTALLED_CLIENT" = 4.3.29.3 ] && [ -z "${MERIDIAN_KEYCHECK_URL:-}" ] && [ -z "${MERIDIAN_RELAY_LINKS_URL:-}" ]; then
-		MERIDIAN_API_TOOL=meridian
-		return 0
-	fi
+	_mat_ver=$(klient_versiya_fakt)
+	case "$_mat_ver" in
+		4.3.29.3|4.3.39|4.3.[4-9]*|4.[4-9]*|[5-9]*)
+			if [ -z "${MERIDIAN_KEYCHECK_URL:-}" ] && [ -z "${MERIDIAN_RELAY_LINKS_URL:-}" ]; then
+				MERIDIAN_API_TOOL=meridian
+				return 0
+			fi ;;
+	esac
 	if command -v curl >/dev/null 2>&1; then MERIDIAN_API_TOOL=curl; return 0; fi
 	for _ma_w in wget wget-ssl; do
 		command -v "$_ma_w" >/dev/null 2>&1 || continue
@@ -3713,22 +3693,7 @@ dist_name() { # dist_name <база> -> база или база-openwrt
 }
 
 download_bin() {
-	if [ "$QWDTT_CHANNEL" = bin ]; then
-		FILE="meridian-4.3.29.3-$ARCH"
-		_client_pin=$(meridian_client_pin "$FILE") || die "Нет сборки для $ARCH"
-		if [ -z "${MERIDIAN_BEFORE_CLIENT:-}" ]; then meridian_client_preflight; fi
-		if [ "$MERIDIAN_BEFORE_CLIENT" != "$_client_pin" ]; then
-			note_created "$BIN_PATH"
-			fetch_to_target "$FILE" "$BIN_PATH" 1000000 elf client-pin-required || die "Не установить проверенный клиент $FILE"
-		fi
-		_client_now=$(meridian_current_client) || die "Файл клиента не удалось проверить."
-		[ "$_client_now" = "$_client_pin" ] && meridian_checked_version "$BIN_PATH" || die "Ошибка проверки установленного клиента."
-		meridian_release_previous
-		MERIDIAN_INSTALLED_CLIENT=4.3.29.3
-		etap "Клиент 4.3.29.3 проверен ($ARCH)"
-		note_client_ver_after_install
-		return 0
-	fi
+	if [ -z "${MERIDIAN_BEFORE_CLIENT:-}" ]; then meridian_client_preflight; fi
 	FILE=$(dist_name "qwdtt-$ARCH")
 	SCRIPT_DIR=$(dirname "$0")
 	# ЛОКАЛЬНЫЙ ФАЙЛ БЕРЁТСЯ ТОЛЬКО ПО СУММЕ ИЗ РАЗДАЧИ.
@@ -3811,6 +3776,23 @@ download_bin() {
 		die "Скачанный бинарь не запускается на этом железе — определение архитектуры ($ARCH) неверно. Поставь явно: ARCH_OVERRIDE=<mipsle|mips|armv7|arm64|x86|x86_64|mips64> sh install.sh"
 	fi
 	say "Бинарь установлен и запускается: $BIN_PATH"
+	MERIDIAN_INSTALLED_CLIENT=$(klient_versiya_fakt)
+	meridian_release_previous
+	# Синхронизируем meridian-kmod-client и строку 2 v3-installed на роутерах с режимом ядра v3.
+	if [ "${PLATFORM:-}" = "entware" ] && [ -f /opt/var/lib/meridian-kmod/v3-installed ] && [ -f "$BIN_PATH" ]; then
+		if cp -f "$BIN_PATH" /opt/bin/meridian-kmod-client.new 2>/dev/null; then
+			chmod 755 /opt/bin/meridian-kmod-client.new 2>/dev/null || true
+			if mv -f /opt/bin/meridian-kmod-client.new /opt/bin/meridian-kmod-client 2>/dev/null; then
+				_v3_sha=$(sha256sum /opt/bin/meridian-kmod-client 2>/dev/null | awk '{print $1}')
+				if [ -n "$_v3_sha" ]; then
+					awk -v s="$_v3_sha" 'NR==2{print s; next} {print}' /opt/var/lib/meridian-kmod/v3-installed > /opt/var/lib/meridian-kmod/v3-installed.new 2>/dev/null && \
+						mv -f /opt/var/lib/meridian-kmod/v3-installed.new /opt/var/lib/meridian-kmod/v3-installed 2>/dev/null || rm -f /opt/var/lib/meridian-kmod/v3-installed.new 2>/dev/null
+				fi
+			else
+				rm -f /opt/bin/meridian-kmod-client.new 2>/dev/null || true
+			fi
+		fi
+	fi
 	# ВЕРСИЯ ПИШЕТСЯ ПО ФАКТУ УСТАНОВЛЕННОГО ФАЙЛА, а не по факту скачивания.
 	# Зовём ЗДЕСЬ — после проверки запуском, — и только для уже существующего
 	# конфига; свежую установку напишет setup_config ниже.
@@ -4352,7 +4334,15 @@ setup_initd() {
 	if [ -n "$INIT_TARGET" ] && [ -n "$INIT_STAGED" ] && [ -s "$INIT_STAGED" ]; then
 		INITD="$INIT_TARGET"
 		note_created "$INITD"
-		cp "$INIT_STAGED" "$INITD.incoming" || die "Не положить init-скрипт в $(dirname "$INITD")"
+		if [ -f "$INITD" ] && grep -q '^# MERIDIAN-KMOD-BEGIN' "$INITD" 2>/dev/null && ! grep -q '^# MERIDIAN-KMOD-BEGIN' "$INIT_STAGED" 2>/dev/null; then
+			{
+				head -n 1 "$INIT_STAGED"
+				awk '/^# MERIDIAN-KMOD-BEGIN/{p=1} p{print} /^# MERIDIAN-KMOD-END/{p=0; exit}' "$INITD"
+				tail -n +2 "$INIT_STAGED"
+			} > "$INITD.incoming" || die "Не собрать init-скрипт с блоком режима ядра v3"
+		else
+			cp "$INIT_STAGED" "$INITD.incoming" || die "Не положить init-скрипт в $(dirname "$INITD")"
+		fi
 		mv -f "$INITD.incoming" "$INITD" || die "Не подменить $INITD"
 		chmod +x "$INITD"
 		case "$INITD" in

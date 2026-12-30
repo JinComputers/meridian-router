@@ -1,6 +1,6 @@
 #!/bin/sh
 [ -n "$MERIDIAN_ROUTE_STATUS_PROFILE" ] && echo "status_profile: -2_script_top $(awk '{print $1}' /proc/uptime 2>/dev/null)" >&2
-VERSION="1.126"
+VERSION="1.127"
 if [ -f "/opt/etc/meridian/meridian.conf" ] && { [ ! -f "/opt/etc/qwdtt/qwdtt.conf" ] || [ "/opt/etc/meridian/meridian.conf" -ef "/opt/etc/qwdtt/qwdtt.conf" ]; }; then
 	MR_ETCDIR="/opt/etc/meridian"; MR_CONFNAME="meridian.conf"
 elif [ -f "$MR_ETCDIR/qwdtt.conf" ] || [ -d "/opt/etc/qwdtt" ]; then
