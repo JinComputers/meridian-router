@@ -316,7 +316,7 @@ else
   say "Чтобы анти-DPI заработал, включите компонент прошивки:"
   say "  веб-интерфейс роутера → «Управление» → «Параметры системы» → «Изменить набор компонентов»"
   say "  → отметьте «Модули ядра подсистемы Netfilter» → «Установить обновление» (роутер перезагрузится)."
-  say "  После перезагрузки нажмите в панели Meridian «Обновить веб-панель» — анти-DPI доустановится сам."
+  say "  После перезагрузки анти-DPI доустановится автоматически ночью или при повторном запуске установщика."
   say "  Клиент, панель и DNS работают и без анти-DPI."
   otkaz "нужен компонент прошивки «Модули ядра подсистемы Netfilter» (правило NFQUEUE не встаёт)"
 fi
@@ -365,6 +365,34 @@ white_mode_active() {
 _MANUAL_MARKER="$OPT/etc/meridian-antidpi/.update-manual-stop"
 PRESERVE_STOP=0
 if [ -x "$ENG" ] && [ -x "$CTL" ] && [ -x "$INIT" ] && ! pidof meridian-antidpi >/dev/null 2>&1 && ! all_groups_disabled && [ ! -f "$_WHITE_MARKER" ]; then PRESERVE_STOP=1; fi
+QUICPASS="$OPT/etc/meridian-antidpi/quicpass"
+ensure_quicpass_defaults() {
+  mkdir -p "$(dirname "$QUICPASS")" 2>/dev/null || return 0
+  if [ ! -f "$QUICPASS" ]; then
+    (umask 077; cat > "$QUICPASS" <<'QPEOF'
+youtube=pass
+fakemode=real
+fakesni=www.google.com
+badsum=0
+ttl=4
+repeats=3
+first=1
+swap=1
+QPEOF
+    )
+    say "  quicpass: записаны безопасные параметры по умолчанию (youtube=pass, swap=1, ttl=4)"
+    return 0
+  fi
+  if grep -qx 'youtube=pass' "$QUICPASS" 2>/dev/null && \
+     grep -qx 'badsum=0' "$QUICPASS" 2>/dev/null && \
+     grep -qx 'swap=1' "$QUICPASS" 2>/dev/null && \
+     grep -qE '^ttl=(3|5)$' "$QUICPASS" 2>/dev/null; then
+    sed 's/^ttl=.*/ttl=4/' "$QUICPASS" > "$QUICPASS.tmp.$$" && mv -f "$QUICPASS.tmp.$$" "$QUICPASS"
+    say "  quicpass: обновлён ttl до 4 (совместимо с 2.4.13 и h3)"
+    return 0
+  fi
+  return 1
+}
 already_effective() {
   if white_mode_active; then
     pidof meridian-antidpi >/dev/null 2>&1 && return 1
@@ -399,6 +427,10 @@ if [ -n "$(manifest_sha "meridian-antidpi-$ARCH")" ] && \
    [ -n "$(manifest_sha meridian-antidpi-hook-entware)" ] && \
    [ "$(sha "$HOOK")" = "$(manifest_sha meridian-antidpi-hook-entware)" ] && [ -x "$HOOK" ] && \
    [ -x "$INIT" ] && already_effective; then
+  if ensure_quicpass_defaults; then
+    _qpid=$(pidof meridian-antidpi 2>/dev/null || true)
+    [ -n "$_qpid" ] && kill -HUP $_qpid 2>/dev/null || true
+  fi
   say "ИТОГ: анти-DPI уже стоит этой версии и работает — ничего не менял"
   ubrat_t
   exit 0
@@ -423,7 +455,7 @@ if [ -f "$INIT" ]; then
   _installed_init=$(awk '/^NFQ_(MARK|TCP_PORTS|UDP_PORTS)=/ {$0="CONFIGURED"} {print}' "$INIT" | sha256sum | cut -d' ' -f1)
   _target_init=$(awk '/^NFQ_(MARK|TCP_PORTS|UDP_PORTS)=/ {$0="CONFIGURED"} {print}' "$T/init" | sha256sum | cut -d' ' -f1)
   case "$_installed_init" in
-    9d41870b5de34c331633f2d4d02f79d9b7688c19805bccfc3fed2522ea1c9861|bbf15cf4341bdfc5ff45ae6b54b91932cd88af330ee9a16d2d1a62f51a7c9245|02c6e9a0dc78d56d10cc69a6c747c948f3b1c17749ffab0f59b895dc6804d71e) ;;
+    9d41870b5de34c331633f2d4d02f79d9b7688c19805bccfc3fed2522ea1c9861|bbf15cf4341bdfc5ff45ae6b54b91932cd88af330ee9a16d2d1a62f51a7c9245|02c6e9a0dc78d56d10cc69a6c747c948f3b1c17749ffab0f59b895dc6804d71e|1100a63df656261542d04249eadc6ec92d404111db3ebc54c6221638f0309cbf|48a409fae1fa8d4d545d4367a9f32f2a06de9adb29b9c6bec8f94e46ca96d98f) ;;
     *) [ "$_installed_init" = "$_target_init" ] || otkaz "неизвестная служба anti-DPI — не заменяю";;
   esac
 fi
@@ -642,9 +674,11 @@ if [ "$PRESERVE_STOP" = 1 ]; then
   proverka || otkat "$PRICHINA"
   say "ручная остановка сохранена, очередь выключена"
 else
+  ensure_quicpass_defaults >/dev/null 2>&1 || true
   "$INIT" start >/dev/null 2>&1
   proverka || otkat "$PRICHINA"
   if white_mode_active; then say "белый режим активен: движок остановлен, очередь снята"; elif all_groups_disabled; then say "все группы выключены: очередь снята"; else say "запущен, правила очереди $QNUM на месте, чужих NFQUEUE нет"; fi
+  ensure_quicpass_defaults >/dev/null 2>&1 || true
   "$INIT" restart >/dev/null 2>&1
   proverka || otkat "после перезапуска: $PRICHINA"
   say "пережил перезапуск"
