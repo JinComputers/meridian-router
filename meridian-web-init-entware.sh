@@ -73,7 +73,11 @@ panel_answers() {
 		return 1
 	fi
 	if command -v wget >/dev/null 2>&1; then
-		wget -q -O - "http://127.0.0.1:$WDPORT/healthz" 2>/dev/null | grep -q '^ok ' && return 0
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 3 wget -q -O - "http://127.0.0.1:$WDPORT/healthz" 2>/dev/null | grep -q '^ok ' && return 0
+		else
+			wget -q -O - "http://127.0.0.1:$WDPORT/healthz" 2>/dev/null | grep -q '^ok ' && return 0
+		fi
 		return 1
 	fi
 	return 2

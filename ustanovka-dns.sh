@@ -74,7 +74,7 @@ same_net16() {
 		END { exit found ? 0 : 1 }'
 }
 BASE_LIST=""
-for _ip in ${QWDTT_INTERNAL_BASES-10.77.77.1}; do
+for _ip in ${QWDTT_INTERNAL_BASES-10.78.77.1 10.77.77.1}; do
 	if same_net16 "$_ip"; then
 		BASE_LIST="${BASE_LIST:+$BASE_LIST }http://$_ip:8080/$QWDTT_CHANNEL"
 	fi
@@ -422,7 +422,6 @@ odnim_sposobom() {  # $1 способ, $2 адрес, $3 куда
   rm -f "$3"
   case "$1" in
     curl)         curl -fsSL --connect-timeout 15 -m "$LIM_SEK" -o "$3" "$2" < /dev/null ;;
-    "wget -T")    run_limited "$LIM_SEK" wget -q -T 600 -O "$3" "$2" < /dev/null ;;   # bb-ok: падение ловится кодом возврата, рядом стоит вариант без -T
     "wget без -T") run_limited "$LIM_SEK" wget -q -O "$3" "$2" < /dev/null ;;
     *) return 1 ;;
   esac
@@ -440,7 +439,7 @@ skachat() {
     say "    подобранный способ ($SPOSOB_VYBRAN) вдруг не сработал — подбираю заново"
     SPOSOB_VYBRAN=""
   fi
-  for _sp in curl "wget -T" "wget без -T"; do
+  for _sp in curl "wget без -T"; do
     if [ "$_sp" = curl ] && ! command -v curl >/dev/null 2>&1; then continue; fi
     if odnim_sposobom "$_sp" "$1" "$2"; then
       SPOSOB_VYBRAN="$_sp"; SPOSOB="$_sp"

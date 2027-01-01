@@ -3275,9 +3275,11 @@ pick_downloader() {
 		try_form "curl -fsSL --connect-timeout 5 --max-time 600 -o" && return 0
 	fi
 	if command -v wget >/dev/null 2>&1; then
-		# Порядок: сначала с таймаутом (он лучше — мёртвый источник не съест
-		# минуту), но только если проба покажет, что эта сборка его умеет.
-		try_form "wget -q -T 15 -O" && return 0  # bb-ok: ключ не предполагается, а ПРОБУЕТСЯ; не сработал — берём форму ниже
+		# Не пробуем -T на BusyBox wget: на части сборок он вызывает SIGSEGV.
+		# -T разрешаем только если это точно GNU Wget; иначе ограничиваем внешним timeout.
+		if wget --version 2>&1 | grep -qi 'GNU Wget'; then
+			try_form "wget -q -T 15 -O" && return 0  # bb-ok: проверено GNU Wget
+		fi
 		if command -v timeout >/dev/null 2>&1; then
 			try_form "timeout 600 wget -q -O" && return 0
 		fi
@@ -3309,7 +3311,12 @@ pick_downloader() {
 			if command -v curl >/dev/null 2>&1; then
 				try_form "curl -fsSL --connect-timeout 5 --max-time 600 -o" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
 			fi
-			try_form "wget -q -T 15 -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
+			if wget --version 2>&1 | grep -qi 'GNU Wget'; then
+				try_form "wget -q -T 15 -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }  # bb-ok: проверено GNU Wget
+			fi
+			if command -v timeout >/dev/null 2>&1; then
+				try_form "timeout 600 wget -q -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
+			fi
 			try_form "wget -q -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
 		fi
 		say "  opkg install wget-ssl ca-certificates не помог (или сети для него самого не было)"
@@ -3804,7 +3811,15 @@ download_bin() {
 # неудача правки выглядит как «команда прошла»), через временный файл и mv.
 set_conf_val() { # ключ значение
 	[ -f "$CONF_FILE" ] || return 1
-	if grep -q "^$1=" "$CONF_FILE" 2>/dev/null; then
+	case "$1" in ''|*[!A-Z0-9_]*) return 1 ;; esac
+	_sc_nl='
+'
+	_sc_cr=$(printf '\r')
+	case "$2" in
+		*"$_sc_nl"*|*"$_sc_cr"*|*'"'*|*'$'*|*'`'*|*'\'*)
+			echo "НЕДОПУСТИМОЕ значение для $1" >&2
+			return 1 ;;
+	esac
 	# 26.10.2026: qwdtt.conf стал симлинком на meridian.conf. `mv` поверх симлинка
 	# заменил бы сам симлинк обычным файлом (два разных файла). Идём до настоящего
 	# файла и заменяем его; сам симлинк остаётся. Цепочка не длиннее 5 звеньев.
@@ -3814,22 +3829,26 @@ set_conf_val() { # ключ значение
 		case "$_rl" in /*) _rt="$_rl" ;; *) _rt="${_rt%/*}/$_rl" ;; esac
 		_rn=$((_rn + 1))
 	done
+	if grep -q "^$1=" "$CONF_FILE" 2>/dev/null; then
 		_scv_tmp="$_rt.tmp.$$"
 		: > "$_scv_tmp" 2>/dev/null
 		chmod 600 "$_scv_tmp" 2>/dev/null
-		if sed "s|^$1=.*|$1=\"$2\"|" "$CONF_FILE" > "$_scv_tmp" 2>/dev/null && [ -s "$_scv_tmp" ]; then
-			# `mv` заменяет ФАЙЛ, а не содержимое: права конфига становятся
-			# правами временного. Без chmod конфиг с паролем туннеля уезжал в
-			# 0644 — так это и случилось у владельца (05.09.2026). Ставим 0600
-			# и на временный (до пароля в нём), и на конфиг после подмены.
+		if SC_KEY="$1" SC_VAL="$2" awk '
+			BEGIN { k = ENVIRON["SC_KEY"]; v = ENVIRON["SC_VAL"]; prefix = k "="; plen = length(prefix) }
+			substr($0, 1, plen) == prefix { print k "=\"" v "\""; next }
+			{ print }
+		' "$CONF_FILE" > "$_scv_tmp" 2>/dev/null && [ -s "$_scv_tmp" ]; then
 			mv -f "$_scv_tmp" "$_rt" || { rm -f "$_scv_tmp"; return 1; }
-			chmod 600 "$CONF_FILE" 2>/dev/null
+			chmod 600 "$_rt" 2>/dev/null
 		else
 			rm -f "$_scv_tmp"; return 1
 		fi
 	else
-		echo "$1=\"$2\"" >> "$CONF_FILE" || return 1
-		chmod 600 "$CONF_FILE" 2>/dev/null
+		if [ -s "$_rt" ] && [ -n "$(tail -c 1 "$_rt" 2>/dev/null)" ]; then
+			printf '\n' >> "$_rt" || return 1
+		fi
+		printf '%s="%s"\n' "$1" "$2" >> "$_rt" || return 1
+		chmod 600 "$_rt" 2>/dev/null
 	fi
 }
 
@@ -4032,8 +4051,24 @@ setup_config() {
 		# При обновлении всегда обновляем адреса выведенных входов и подтягиваем свежий PEER из API,
 		# не трогая ключ, DEVICE_ID, комнаты и пользовательские настройки.
 		if grep -Eq '^(PEER|RAW_PEER)=.*(62\.76\.231\.231|31\.76\.11\.41)' "$CONF_FILE" 2>/dev/null; then
-			sed -i -E '/^(PEER|RAW_PEER)=/{s/62\.76\.231\.231/31.77.8.233/g; s/31\.76\.11\.41/31.77.8.233/g}' "$CONF_FILE" 2>/dev/null || true
-			etap "Вход обновлён: выведенный адрес заменён на 31.77.8.233"
+			_pr_rt="$CONF_FILE"; _pr_rn=0
+			while [ -L "$_pr_rt" ] && [ "$_pr_rn" -lt 5 ]; do
+				_pr_rl=$(readlink "$_pr_rt" 2>/dev/null); [ -n "$_pr_rl" ] || break
+				case "$_pr_rl" in /*) _pr_rt="$_pr_rl" ;; *) _pr_rt="${_pr_rt%/*}/$_pr_rl" ;; esac
+				_pr_rn=$((_pr_rn + 1))
+			done
+			_pr_tmp="$_pr_rt.tmp.$$"
+			: > "$_pr_tmp" 2>/dev/null
+			chmod 600 "$_pr_tmp" 2>/dev/null
+			if awk '
+				/^(PEER|RAW_PEER)=/ { gsub(/62\.76\.231\.231|31\.76\.11\.41/, "31.77.8.233") }
+				{ print }
+			' "$CONF_FILE" > "$_pr_tmp" 2>/dev/null && [ -s "$_pr_tmp" ]; then
+				mv -f "$_pr_tmp" "$_pr_rt" && chmod 600 "$_pr_rt" 2>/dev/null && \
+					etap "Вход обновлён: выведенный адрес заменён на 31.77.8.233" || rm -f "$_pr_tmp"
+			else
+				rm -f "$_pr_tmp"
+			fi
 		fi
 		klyuch_pri_nalichnom_konfige
 		if [ -x /opt/bin/meridian-ctl ]; then
@@ -4250,7 +4285,16 @@ meridian_hw_id() {
 	_sm_old=$(sed -n 's/^PASSWORD="\(.*\)"$/\1/p' "$CONF_FILE" 2>/dev/null | head -n 1 || true)
 	if [ -f "$CONF_FILE" ] && [ -n "$_sm_old" ] && [ "$_sm_old" != "$PASSWORD" ]; then KLYUCH_SMENEN=1; fi
 	_sm_old=""
-	cat > "$CONF_FILE" <<EOF
+	_sc_rt="$CONF_FILE"; _sc_rn=0
+	while [ -L "$_sc_rt" ] && [ "$_sc_rn" -lt 5 ]; do
+		_sc_rl=$(readlink "$_sc_rt" 2>/dev/null); [ -n "$_sc_rl" ] || break
+		case "$_sc_rl" in /*) _sc_rt="$_sc_rl" ;; *) _sc_rt="${_sc_rt%/*}/$_sc_rl" ;; esac
+		_sc_rn=$((_sc_rn + 1))
+	done
+	_sc_tmp="$_sc_rt.tmp.$$"
+	: > "$_sc_tmp" 2>/dev/null
+	chmod 600 "$_sc_tmp" 2>/dev/null
+	if cat > "$_sc_tmp" <<EOF
 PEER="$PEER"
 PASSWORD="$PASSWORD"
 VK_HASHES="$VK_HASHES"
@@ -4264,9 +4308,16 @@ DELAY_MIN="$DELAY_MIN"
 DEVICE_ID="$DEVICE_ID"
 RELAY_PEER="138.124.78.252:56004"
 EOF
+	then
+		[ -s "$_sc_tmp" ] || { rm -f "$_sc_tmp"; die "Не удалось записать конфиг $CONF_FILE (пустой временный файл)"; }
+		mv -f "$_sc_tmp" "$_sc_rt" || { rm -f "$_sc_tmp"; die "Не удалось заменить конфиг $CONF_FILE"; }
+		chmod 600 "$_sc_rt" 2>/dev/null
+	else
+		rm -f "$_sc_tmp"
+		die "Не удалось записать конфиг $CONF_FILE"
+	fi
 	# RELAY_PEER (5.58): адрес шлюза резервного пути. Раньше его дописывал пробник первым запуском (значение то же,
 	# что у пробника: <шлюз>:56004); пробник на чистую установку больше не ставится — пишем сразу.
-	chmod 600 "$CONF_FILE"
 	say "Конфиг сохранён: $CONF_FILE"
 	if [ -n "$SV_DION" ]; then etap "DION: комнаты сохранены. Подключение проверяется отдельно."
 	else etap "DION: комнаты не получены. Проверьте доступ к API и повторите установку с доступным интернетом."; fi

@@ -36,9 +36,9 @@ done
 if command -v curl >/dev/null 2>&1; then
     fetch_health() { curl --noproxy '*' --fail --silent --show-error --connect-timeout 2 --max-time 3 http://127.0.0.1:8090/healthz 2>/dev/null; }
 elif command -v wget >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
-    fetch_health() { timeout 3 wget -T 2 -t 1 -q -O - http://127.0.0.1:8090/healthz 2>/dev/null; }
+    fetch_health() { timeout 3 wget -t 1 -q -O - http://127.0.0.1:8090/healthz 2>/dev/null; }
 elif command -v wget >/dev/null 2>&1 && command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx timeout; then
-    fetch_health() { busybox timeout 3 wget -T 2 -t 1 -q -O - http://127.0.0.1:8090/healthz 2>/dev/null; }
+    fetch_health() { busybox timeout 3 wget -t 1 -q -O - http://127.0.0.1:8090/healthz 2>/dev/null; }
 else
     echo 'missing bounded HTTP client' >&2
     exit 1

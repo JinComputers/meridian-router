@@ -118,7 +118,10 @@ done
 		return 1
 	fi
 else
-	echo "$1=\"$2\"" >> "$CONF"
+	if [ -s "$CONF" ] && [ -n "$(tail -c 1 "$CONF" 2>/dev/null)" ]; then
+		printf '\n' >> "$CONF" || return 1
+	fi
+	printf '%s="%s"\n' "$1" "$2" >> "$CONF" || return 1
 	chmod 600 "$CONF" 2>/dev/null
 fi
 }
@@ -1093,6 +1096,14 @@ BAD_EOF
 OT_ID="OpkgTun0"; OT_DESC="Meridian"
 OT_DEV="${QWDTT_OT_TUN:-opkgtun0}"
 OT_GW="${QWDTT_OT_GW:-10.77.77.1}"
+ot_gw_for_ip() {
+	if [ -n "${QWDTT_OT_GW:-}" ]; then printf '%s\n' "$QWDTT_OT_GW"; return 0; fi
+	case "${1:-}" in
+		10.78.*) printf '%s\n' "10.78.77.1" ;;
+		10.77.*) printf '%s\n' "10.77.77.1" ;;
+		*) printf '%s\n' "$OT_GW" ;;
+	esac
+}
 OT_NDMC="${QWDTT_NDMC:-ndmc}"
 OT_RCI="${QWDTT_RCI:-http://localhost:79/rci/show/interface/OpkgTun0}"
 OT_LOCK="${QWDTT_OT_LOCK:-${RUNTMP:-/tmp/qwdtt-run}/opkgtun.lock}"
@@ -1277,6 +1288,7 @@ ot_prio_proverka() { # убрать основной выход из тунне�
 # Девять команд подключения прошивки. Возврат: 0 — все приняты; 1 — отвергнута первая (создание «interface OpkgTun0»);
 # 2 — отвергнута любая другая.
 ot_nastroit() {
+	_ot_gw_eff=$(ot_gw_for_ip "${_ot_ip:-$(ot_tun_ip)}")
 	OT_PRIO=$(ot_prio_celevoj); [ "$OT_PRIO" = 1000 ] || ot_say "приоритет $OT_ID: $OT_PRIO (у других подключений ip global ниже или близок к 1000)"
 	_on_n=0
 	for _c in "interface $OT_ID" \
@@ -1285,7 +1297,7 @@ ot_nastroit() {
 	          "interface $OT_ID security-level public" \
 	          "interface $OT_ID ip global ${OT_PRIO:-1000}" \
 	          "interface $OT_ID ip address $_ot_ip 255.255.255.0" \
-	          "interface $OT_ID ip gateway $OT_GW" \
+	          "interface $OT_ID ip gateway $_ot_gw_eff" \
 	          "interface $OT_ID ip nat" \
 	          "interface $OT_ID up"; do
 		_on_n=$((_on_n + 1))
@@ -1296,13 +1308,14 @@ ot_nastroit() {
 
 # То же, что ot_nastroit, но без «ip address»: адреса туннеля ещё нет (чистая установка, хешей VK нет).
 ot_nastroit_bez_adresa() {
+	_ot_gw_eff=$(ot_gw_for_ip "$(ot_tun_ip)")
 	OT_PRIO=$(ot_prio_celevoj); [ "$OT_PRIO" = 1000 ] || ot_say "приоритет $OT_ID: $OT_PRIO (у других подключений ip global ниже или близок к 1000)"
 	for _c in "interface $OT_ID" \
 	          "interface $OT_ID rename $OT_DEV" \
 	          "interface $OT_ID description $OT_DESC" \
 	          "interface $OT_ID security-level public" \
 	          "interface $OT_ID ip global ${OT_PRIO:-1000}" \
-	          "interface $OT_ID ip gateway $OT_GW" \
+	          "interface $OT_ID ip gateway $_ot_gw_eff" \
 	          "interface $OT_ID ip nat" \
 	          "interface $OT_ID up"; do
 		ot_cmd "$_c" || return 1
@@ -1596,7 +1609,13 @@ peer_http() (
 		printf '%s\n' "$_pg_out" | sed '$d'
 	elif command -v wget >/dev/null 2>&1; then
 		case "$_pg_base" in *:21947) exit 1 ;; esac
-		wget -qO- -T "$_pg_timeout" --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+		if command -v timeout >/dev/null 2>&1; then
+			timeout "$_pg_timeout" wget -qO- --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+		elif command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx timeout; then
+			busybox timeout "$_pg_timeout" wget -qO- --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+		else
+			wget -qO- --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+		fi
 	else
 		exit 1
 	fi
@@ -1613,8 +1632,8 @@ peer_origin() (
 )
 peer_n_auth() { _pn=$(grep -c "Авторизован: assigned_ip" "$LOG" 2>/dev/null); echo "${_pn:-0}"; }
 peer_vernut() { # прежние значения обратно, перезапуск
-	set_conf PEER "$_pr_old_peer" >/dev/null 2>&1
-	[ -n "$_pr_old_raw" ] && set_conf RAW_PEER "$_pr_old_raw" >/dev/null 2>&1
+	[ -n "${_pr_old_peer:-}" ] && set_conf PEER "$_pr_old_peer" >/dev/null 2>&1
+	[ -n "${_pr_old_raw:-}" ] && set_conf RAW_PEER "$_pr_old_raw" >/dev/null 2>&1
 	transport_perezapusk >/dev/null 2>&1
 }
 peer_cmd() {
@@ -1647,7 +1666,16 @@ peer_cmd() {
 	case "$_pr_host" in ''|*[!A-Za-z0-9.-]*|-*|.*) peer_say "API прислал странный адрес входа — не меняю"; return 1 ;; esac
 	[ "${#_pr_host}" -le 253 ] || { peer_say "API прислал слишком длинный адрес входа — не меняю"; return 1; }
 	_pr_old_peer="$PEER"; _pr_old_raw="${RAW_PEER:-}"
-	_pr_cur="${PEER%:*}"; _pr_port="${PEER##*:}"
+	case "$_pr_old_peer" in *:*) ;; *) peer_say "в PEER нет разделителя ':' — не меняю"; return 1 ;; esac
+	_pr_cur="${_pr_old_peer%:*}"; _pr_port="${_pr_old_peer##*:}"
+	case "$_pr_port" in ''|*[!0-9]*) peer_say "в PEER некорректный порт — не меняю"; return 1 ;; esac
+	[ "$_pr_port" -ge 1 ] && [ "$_pr_port" -le 65535 ] || { peer_say "в PEER порт вне диапазона 1..65535 — не меняю"; return 1; }
+	if [ -n "$_pr_old_raw" ]; then
+		case "$_pr_old_raw" in *:*) ;; *) peer_say "в RAW_PEER нет разделителя ':' — не меняю"; return 1 ;; esac
+		_pr_rport="${_pr_old_raw##*:}"
+		case "$_pr_rport" in ''|*[!0-9]*) peer_say "в RAW_PEER некорректный порт — не меняю"; return 1 ;; esac
+		[ "$_pr_rport" -ge 1 ] && [ "$_pr_rport" -le 65535 ] || { peer_say "в RAW_PEER порт вне диапазона 1..65535 — не меняю"; return 1; }
+	fi
 	if [ "$_pr_host" = "$_pr_cur" ] && { [ -z "$_pr_old_raw" ] || [ "${_pr_old_raw%:*}" = "$_pr_host" ]; }; then
 		peer_say "вход прежний ($_pr_host) — менять нечего"; return 0
 	fi

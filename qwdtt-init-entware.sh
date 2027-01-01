@@ -71,14 +71,20 @@ meridian_hw_device_id() {
 # 21.10.2026 (клиент 7d725ed4: за сутки два разных кода у одного роутера, ключ отказывал FATAL_BOUND_OTHER): сначала
 # берём сохранённый маркер .device_id рядом с конфигом, как install.sh, и только потом считаем сами. Раньше init при
 # пустом DEVICE_ID в конфиге пересчитывал код (MAC мог читаться ДО подъёма br0 — другой интерфейс, другой код).
+ensure_conf_nl() {
+	if [ -s "$CONF" ] && [ -n "$(tail -c 1 "$CONF" 2>/dev/null)" ]; then
+		printf '\n' >> "$CONF" 2>/dev/null || true
+	fi
+}
 if [ -z "$DEVICE_ID" ] && [ -f "$(dirname "$CONF")/.device_id" ]; then
 	_did=$(head -n1 "$(dirname "$CONF")/.device_id" 2>/dev/null | tr -d '\r\n ')
-	case "$_did" in ""|*[!A-Za-z0-9-]*) ;; *) DEVICE_ID="$_did"; echo "DEVICE_ID=\"$DEVICE_ID\"" >> "$CONF" ;; esac
+	case "$_did" in ""|*[!A-Za-z0-9-]*) ;; *) DEVICE_ID="$_did"; ensure_conf_nl; echo "DEVICE_ID=\"$DEVICE_ID\"" >> "$CONF" ;; esac
 fi
 if [ -z "$DEVICE_ID" ]; then
 	DEVICE_ID=$(meridian_hw_device_id 2>/dev/null) || DEVICE_ID=""
 	[ -n "$DEVICE_ID" ] || DEVICE_ID=$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '\n')
 	[ -z "$DEVICE_ID" ] && DEVICE_ID="dev$(date +%s)$$"
+	ensure_conf_nl
 	echo "DEVICE_ID=\"$DEVICE_ID\"" >> "$CONF"
 	# и в маркер: чтобы следующий пересчёт (потерян конфиг, другой MAC) не дал другой код
 	[ -f "$(dirname "$CONF")/.device_id" ] || { echo "$DEVICE_ID" > "$(dirname "$CONF")/.device_id" 2>/dev/null && chmod 600 "$(dirname "$CONF")/.device_id" 2>/dev/null; }
@@ -151,7 +157,7 @@ fi
 if [ -z "$MODE" ]; then
 	MODE="raw"
 	mkdir -p "$(dirname "$LOG")" 2>/dev/null
-	if [ -f "$CONF" ] && echo 'MODE="raw"' >> "$CONF" 2>/dev/null && grep -q '^MODE="raw"' "$CONF" 2>/dev/null; then
+	if [ -f "$CONF" ] && ensure_conf_nl && echo 'MODE="raw"' >> "$CONF" 2>/dev/null && grep -q '^MODE="raw"' "$CONF" 2>/dev/null; then
 		echo "$(date): [режим] MODE не был задан в $CONF — поставил raw и дописал строку" >> "$LOG"
 	else
 		# Записать не вышло (нет конфига, права, место). Работаем в raw всё
@@ -845,6 +851,10 @@ route_call() {
 launch_now() {
 	is_running && return 0
 	rotate_log
+	if [ -z "${PASSWORD:-}" ] || [ -z "${PEER:-}" ]; then
+		echo "$(date): [ошибка] в $CONF отсутствуют PASSWORD или PEER — запуск отменён (проверьте конфиг)" >> "$LOG"
+		return 1
+	fi
 	if [ "${MODE:-raw}" = "raw" ]; then
 		RAW_PEER_ACTUAL="${RAW_PEER:-}"
 		if [ -z "$RAW_PEER_ACTUAL" ]; then
@@ -1577,10 +1587,12 @@ status() {
 opkgtun_dobrat() {
 	[ "${RAW_TUN:-}" = "opkgtun0" ] || return 0
 	command -v ndmc >/dev/null 2>&1 || return 0
-	if command -v timeout >/dev/null 2>&1; then
+	if command -v curl >/dev/null 2>&1; then
+		_od_r=$(curl -fsS --connect-timeout 2 -m 5 http://localhost:79/rci/show/interface/OpkgTun0 2>/dev/null) || _od_r=""
+	elif command -v timeout >/dev/null 2>&1; then
 		_od_r=$(timeout 5 wget -qO- http://localhost:79/rci/show/interface/OpkgTun0 2>/dev/null) || _od_r=""
 	else
-		_od_r=$(wget -q -T 5 -O- http://localhost:79/rci/show/interface/OpkgTun0 2>/dev/null) || _od_r=""
+		_od_r=$(wget -qO- http://localhost:79/rci/show/interface/OpkgTun0 2>/dev/null) || _od_r=""
 	fi
 	# 5.53: подключение могло быть создано без адреса (чистая установка) — тогда дописываем адрес, пока оно не
 	# станет connected=yes. Чужое подключение (описание не «Meridian») ensure не трогает сам.

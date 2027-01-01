@@ -62,13 +62,11 @@ fetch_to() { # $1 url, $2 файл
 		if curl -fsS -m 60 -o "$2" "$1" 2>/dev/null && [ -s "$2" ]; then return 0; fi
 		rm -f "$2"
 	fi
-	# BusyBox: wget -T на части сборок падает (Segmentation fault) — ограничиваем через run_limited и чистим обрывки.
-	if run_limited 60 wget -q -T 60 -O "$2" "$1" 2>/dev/null && [ -s "$2" ]; then return 0; fi
-	rm -f "$2"
+	# BusyBox: wget -T на части сборок падает (Segmentation fault) — ограничиваем через timeout/run_limited без -T и чистим обрывки.
 	if command -v timeout >/dev/null 2>&1; then
-		if timeout 90 wget -q -O "$2" "$1" 2>/dev/null && [ -s "$2" ]; then return 0; fi
+		if timeout 60 wget -q -O "$2" "$1" 2>/dev/null && [ -s "$2" ]; then return 0; fi
 	else
-		if run_limited 90 wget -q -O "$2" "$1" 2>/dev/null && [ -s "$2" ]; then return 0; fi
+		if run_limited 60 wget -q -O "$2" "$1" 2>/dev/null && [ -s "$2" ]; then return 0; fi
 	fi
 	rm -f "$2"
 	return 1
