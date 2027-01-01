@@ -95,18 +95,34 @@ klient_pid() {
 }
 
 # tunel_zhiv — интерфейс туннеля есть и шлюз внутри него отвечает.
+tunel_gw() {
+	if [ -n "${QWDTT_GW:-}" ]; then printf '%s\n' "$QWDTT_GW"; return 0; fi
+	_tn="${1:-${RAW_TUN:-meridian}}"
+	_ips=$(ip -4 addr show dev "$_tn" 2>/dev/null || ip -4 addr show 2>/dev/null || ifconfig "$_tn" 2>/dev/null || ifconfig 2>/dev/null)
+	if printf '%s\n' "$_ips" | grep -qE 'inet (addr:)?10\.78\.'; then
+		printf '%s\n' "10.78.77.1"
+	elif printf '%s\n' "$_ips" | grep -qE 'inet (addr:)?10\.77\.'; then
+		printf '%s\n' "10.77.77.1"
+	elif printf '%s\n' "$_ips" | grep -qE 'inet (addr:)?10\.229\.'; then
+		printf '%s\n' "10.229.86.1"
+	else
+		printf '%s\n' "$GW"
+	fi
+}
+
 tunel_zhiv() {
 	_tn="${RAW_TUN:-meridian}"
 	[ -d "$SYSNET/$_tn" ] || return 1
-	ping -c 1 -W 2 "$GW" >/dev/null 2>&1
+	ping -c 1 -W 2 "$(tunel_gw "$_tn")" >/dev/null 2>&1
 }
 
 pokazat_tunel() {
 	_tn="${RAW_TUN:-meridian}"
+	_gw=$(tunel_gw "$_tn")
 	if [ ! -d "$SYSNET/$_tn" ]; then
 		echo "Туннель: интерфейса «$_tn» нет (клиент ещё не соединился)"
-	elif ping -c 1 -W 2 "$GW" >/dev/null 2>&1; then
-		echo "Туннель: работает (шлюз $GW отвечает)"
+	elif ping -c 1 -W 2 "$_gw" >/dev/null 2>&1; then
+		echo "Туннель: работает (шлюз $_gw отвечает)"
 	else
 		echo "Туннель: интерфейс есть, но шлюз не отвечает"
 	fi

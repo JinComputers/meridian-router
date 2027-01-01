@@ -3290,9 +3290,10 @@ pick_downloader() {
 		try_form "curl -fsSL --connect-timeout 5 --max-time 600 -o" && return 0
 	fi
 	if command -v wget >/dev/null 2>&1; then
-		# Порядок: сначала с таймаутом (он лучше — мёртвый источник не съест
-		# минуту), но только если проба покажет, что эта сборка его умеет.
-		try_form "wget -q -T 15 -O" && return 0  # bb-ok: ключ не предполагается, а ПРОБУЕТСЯ; не сработал — берём форму ниже
+		# -T разрешаем только если это точно GNU Wget; иначе ограничиваем внешним timeout.
+		if wget --version 2>&1 | grep -qi 'GNU Wget'; then
+			try_form "wget -q -T 15 -O" && return 0  # bb-ok: проверено GNU Wget
+		fi
 		if command -v timeout >/dev/null 2>&1; then
 			try_form "timeout 600 wget -q -O" && return 0
 		fi
@@ -3324,7 +3325,12 @@ pick_downloader() {
 			if command -v curl >/dev/null 2>&1; then
 				try_form "curl -fsSL --connect-timeout 5 --max-time 600 -o" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
 			fi
-			try_form "wget -q -T 15 -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
+			if wget --version 2>&1 | grep -qi 'GNU Wget'; then
+				try_form "wget -q -T 15 -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }  # bb-ok: проверено GNU Wget
+			fi
+			if command -v timeout >/dev/null 2>&1; then
+				try_form "timeout 600 wget -q -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
+			fi
 			try_form "wget -q -O" && { say "Починилось: wget-ssl/ca-certificates поставлены через opkg."; return 0; }
 		fi
 		say "  opkg install wget-ssl ca-certificates не помог (или сети для него самого не было)"
@@ -4045,8 +4051,24 @@ setup_config() {
 		# При обновлении всегда обновляем адреса выведенных входов и подтягиваем свежий PEER из API,
 		# не трогая ключ, DEVICE_ID, комнаты и пользовательские настройки.
 		if grep -Eq '^(PEER|RAW_PEER)=.*(62\.76\.231\.231|31\.76\.11\.41)' "$CONF_FILE" 2>/dev/null; then
-			sed -i -E '/^(PEER|RAW_PEER)=/{s/62\.76\.231\.231/31.77.8.233/g; s/31\.76\.11\.41/31.77.8.233/g}' "$CONF_FILE" 2>/dev/null || true
-			etap "Вход обновлён: выведенный адрес заменён на 31.77.8.233"
+			_pr_rt="$CONF_FILE"; _pr_rn=0
+			while [ -L "$_pr_rt" ] && [ "$_pr_rn" -lt 5 ]; do
+				_pr_rl=$(readlink "$_pr_rt" 2>/dev/null); [ -n "$_pr_rl" ] || break
+				case "$_pr_rl" in /*) _pr_rt="$_pr_rl" ;; *) _pr_rt="${_pr_rt%/*}/$_pr_rl" ;; esac
+				_pr_rn=$((_pr_rn + 1))
+			done
+			_pr_tmp="$_pr_rt.tmp.$$"
+			: > "$_pr_tmp" 2>/dev/null
+			chmod 600 "$_pr_tmp" 2>/dev/null
+			if awk '
+				/^(PEER|RAW_PEER)=/ { gsub(/62\.76\.231\.231|31\.76\.11\.41/, "31.77.8.233") }
+				{ print }
+			' "$CONF_FILE" > "$_pr_tmp" 2>/dev/null && [ -s "$_pr_tmp" ]; then
+				mv -f "$_pr_tmp" "$_pr_rt" && chmod 600 "$_pr_rt" 2>/dev/null && \
+					etap "Вход обновлён: выведенный адрес заменён на 31.77.8.233" || rm -f "$_pr_tmp"
+			else
+				rm -f "$_pr_tmp"
+			fi
 		fi
 		klyuch_pri_nalichnom_konfige
 		if [ -x /opt/bin/meridian-ctl ]; then

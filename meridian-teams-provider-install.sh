@@ -12,13 +12,25 @@ esac
 case "$BASE_URLS" in *[!A-Za-z0-9._:/-]*) exit 2 ;; esac
 INITD_ENTWARE_DIR=/opt/etc/init.d
 say() { printf '%s\n' "$1"; }
+run_limited() {
+    _rl_sec=$1; shift
+    "$@" &
+    _rl_p=$!
+    ( sleep "$_rl_sec"; kill "$_rl_p" 2>/dev/null || : ) &
+    _rl_w=$!
+    _rl_rc=0
+    wait "$_rl_p" 2>/dev/null || _rl_rc=$?
+    kill "$_rl_w" 2>/dev/null || :
+    wait "$_rl_w" 2>/dev/null || :
+    return "$_rl_rc"
+}
 dl() {
     if command -v curl >/dev/null 2>&1; then
         curl --noproxy '*' --proto '=https,http' --connect-timeout 5 --max-time 40 --fail --silent --show-error -o "$1" "$2"
     elif command -v timeout >/dev/null 2>&1; then
         timeout 40 wget -q -O "$1" "$2"
     else
-        wget -T 40 -q -O "$1" "$2"
+        run_limited 40 wget -q -O "$1" "$2"
     fi
 }
 

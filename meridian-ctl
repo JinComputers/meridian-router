@@ -70,6 +70,15 @@ EOF
 }
 
 set_conf() { # ключ значение
+# Защита от инъекций в конфиг: отвергаем управляющие и спецсимволы shell/двойных кавычек.
+_sc_nl='
+'
+_sc_cr=$(printf '\r')
+case "$2" in
+	*"$_sc_nl"*|*"$_sc_cr"*|*'"'*|*'$'*|*'`'*|*'\'*)
+		echo "НЕДОПУСТИМОЕ значение для $1" >&2
+		return 1 ;;
+esac
 # Без `sed -i`: ключ есть не в каждой сборке BusyBox, а неудача правки конфига
 # выглядит как «команда прошла» — значение просто не меняется. Через временный
 # файл рядом и mv: заодно замена становится атомарной.
@@ -85,8 +94,8 @@ set_conf() { # ключ значение
 # испорченные права на старых роутерах.
 if grep -q "^$1=" "$CONF" 2>/dev/null; then
 # 26.10.2026: qwdtt.conf стал симлинком на meridian.conf. `mv` поверх симлинка
-# заменил бы сам симлинк обычным файлом (два разных файла). Идём до настоящего
-# файла и заменяем его; сам симлинк остаётся. Цепочка не длиннее 5 звеньев.
+# заменил бы сам симлик обычным файлом (два разных файла). Идём до настоящего
+# файла и замениваем его; сам симлинк остаётся. Цепочка не длиннее 5 звеньев.
 _rt="$CONF"; _rn=0
 while [ -L "$_rt" ] && [ "$_rn" -lt 5 ]; do
 	_rl=$(readlink "$_rt" 2>/dev/null); [ -n "$_rl" ] || break
@@ -96,8 +105,12 @@ done
 	tmp="$_rt.tmp.$$"
 	: > "$tmp" 2>/dev/null
 	chmod 600 "$tmp" 2>/dev/null
-	if sed "s|^$1=.*|$1=\"$2\"|" "$CONF" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-		mv -f "$tmp" "$_rt"
+	if SC_KEY="$1" SC_VAL="$2" awk '
+		BEGIN { k = ENVIRON["SC_KEY"]; v = ENVIRON["SC_VAL"]; prefix = k "="; plen = length(prefix) }
+		substr($0, 1, plen) == prefix { print k "=\"" v "\""; next }
+		{ print }
+	' "$CONF" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+		mv -f "$tmp" "$_rt" || { rm -f "$tmp"; echo "НЕ УДАЛОСЬ заменить $CONF" >&2; return 1; }
 		chmod 600 "$_rt" 2>/dev/null
 	else
 		rm -f "$tmp"
@@ -105,7 +118,10 @@ done
 		return 1
 	fi
 else
-	echo "$1=\"$2\"" >> "$CONF"
+	if [ -s "$CONF" ] && [ -n "$(tail -c 1 "$CONF" 2>/dev/null)" ]; then
+		printf '\n' >> "$CONF" || return 1
+	fi
+	printf '%s="%s"\n' "$1" "$2" >> "$CONF" || return 1
 	chmod 600 "$CONF" 2>/dev/null
 fi
 }
@@ -966,10 +982,64 @@ ITEMS_EOF
 	echo ""
 	echo "Доустанавливаю недостающее:"
 	FAILED=0
+	_V3_MARK="/opt/var/lib/meridian-kmod/v3-installed"
 	while read -r SRC DST MIN KIND; do
 		[ -n "$SRC" ] || continue
-		if fetch_to_target "$SRC" "$DST" "$MIN" "$KIND"; then
+		if [ -d "$ENT_DIR" ] && [ "$DST" = "$ENT_DIR/S99qwdtt" ] && [ -f "$DST" ] && grep -q '^# MERIDIAN-KMOD-BEGIN' "$DST" 2>/dev/null; then
+			_init_st="$DST.v3-staged.$$"
+			rm -f "$_init_st" "$DST.incoming" 2>/dev/null || true
+			if fetch_to_target "$SRC" "$_init_st" "$MIN" "$KIND"; then
+				if ! grep -q '^# MERIDIAN-KMOD-BEGIN' "$_init_st" 2>/dev/null; then
+					{
+						head -n 1 "$_init_st"
+						awk '/^# MERIDIAN-KMOD-BEGIN/{p=1} p{print} /^# MERIDIAN-KMOD-END/{p=0; exit}' "$DST"
+						tail -n +2 "$_init_st"
+					} > "$DST.incoming"
+				else
+					cp "$_init_st" "$DST.incoming"
+				fi
+				rm -f "$_init_st" 2>/dev/null || true
+				if [ -s "$DST.incoming" ] && grep -q '^# MERIDIAN-KMOD-BEGIN' "$DST.incoming" 2>/dev/null && grep -q '^# MERIDIAN-KMOD-END' "$DST.incoming" 2>/dev/null && chmod +x "$DST.incoming" && sh -n "$DST.incoming" 2>/dev/null && mv -f "$DST.incoming" "$DST"; then
+					echo "  поставлено (блок режима ядра v3 сохранён): $DST"
+					if [ -f "$_V3_MARK" ] && command -v sha256sum >/dev/null 2>&1; then
+						_v3_isha=$(sha256sum "$DST" 2>/dev/null | awk '{print $1}')
+						case "$_v3_isha" in ''|*[!0-9a-f]*) _v3_isha="" ;; esac
+						if [ "${#_v3_isha}" -eq 64 ] && [ "$(wc -l < "$_V3_MARK" 2>/dev/null | tr -d ' ')" -ge 5 ]; then
+							awk -v s="$_v3_isha" 'NR==5{print s; next} {print}' "$_V3_MARK" > "$_V3_MARK.new" 2>/dev/null && \
+								mv -f "$_V3_MARK.new" "$_V3_MARK" 2>/dev/null || rm -f "$_V3_MARK.new" 2>/dev/null
+						fi
+					fi
+				else
+					rm -f "$DST.incoming" 2>/dev/null || true
+					echo "  НЕ ВЫШЛО:   $DST (не удалось сохранить блок режима ядра v3)"
+					FAILED=1
+				fi
+			else
+				rm -f "$_init_st" "$DST.incoming" 2>/dev/null || true
+				echo "  НЕ ВЫШЛО:   $DST"
+				FAILED=1
+			fi
+		elif fetch_to_target "$SRC" "$DST" "$MIN" "$KIND"; then
 			echo "  поставлено: $DST"
+			# Синхронизируем meridian-kmod-client и строку 2 v3-installed при обновлении клиента на Entware v3.
+			if [ -d "$ENT_DIR" ] && [ "$DST" = "$BINDIR/qwdtt" ] && [ -f "$_V3_MARK" ] && [ -f "$DST" ]; then
+				_v3_cli="/opt/bin/meridian-kmod-client"
+				if cp -f "$DST" "$_v3_cli.new" 2>/dev/null; then
+					chmod 755 "$_v3_cli.new" 2>/dev/null || true
+					if mv -f "$_v3_cli.new" "$_v3_cli" 2>/dev/null; then
+						if command -v sha256sum >/dev/null 2>&1; then
+							_v3_csha=$(sha256sum "$_v3_cli" 2>/dev/null | awk '{print $1}')
+							case "$_v3_csha" in ''|*[!0-9a-f]*) _v3_csha="" ;; esac
+							if [ "${#_v3_csha}" -eq 64 ] && [ "$(wc -l < "$_V3_MARK" 2>/dev/null | tr -d ' ')" -ge 2 ]; then
+								awk -v s="$_v3_csha" 'NR==2{print s; next} {print}' "$_V3_MARK" > "$_V3_MARK.new" 2>/dev/null && \
+									mv -f "$_V3_MARK.new" "$_V3_MARK" 2>/dev/null || rm -f "$_V3_MARK.new" 2>/dev/null
+							fi
+						fi
+					else
+						rm -f "$_v3_cli.new" 2>/dev/null || true
+					fi
+				fi
+			fi
 			# Эталон движка пишем ТОЛЬКО когда сумма подтверждена манифестом.
 			if [ "$SRC" = "meridian-route" ]; then
 				ESHA="$ROUTE_SHA"
@@ -1026,6 +1096,14 @@ BAD_EOF
 OT_ID="OpkgTun0"; OT_DESC="Meridian"
 OT_DEV="${QWDTT_OT_TUN:-opkgtun0}"
 OT_GW="${QWDTT_OT_GW:-10.77.77.1}"
+ot_gw_for_ip() {
+	if [ -n "${QWDTT_OT_GW:-}" ]; then printf '%s\n' "$QWDTT_OT_GW"; return 0; fi
+	case "${1:-}" in
+		10.78.*) printf '%s\n' "10.78.77.1" ;;
+		10.77.*) printf '%s\n' "10.77.77.1" ;;
+		*) printf '%s\n' "$OT_GW" ;;
+	esac
+}
 OT_NDMC="${QWDTT_NDMC:-ndmc}"
 OT_RCI="${QWDTT_RCI:-http://localhost:79/rci/show/interface/OpkgTun0}"
 OT_LOCK="${QWDTT_OT_LOCK:-${RUNTMP:-/tmp/qwdtt-run}/opkgtun.lock}"
@@ -1084,7 +1162,19 @@ ot_prio_drugih() { # минимальный `ip global` среди подклю�
 	} | awk 'NF && $1 ~ /^[0-9]+$/ && $1+0 > 0 { n=$1+0; if (min == "" || n < min) min=n } END{ if (min != "") print min }'
 }
 ot_prio_tekuschij() { # приоритет нашего подключения сейчас (пусто — не задан / no ip global)
-	ot_ndmc "show running-config" | awk -v me="$OT_ID" '/^interface /{i=$2} i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}'
+	_opt_p=$(ot_ndmc "show running-config" | awk -v me="$OT_ID" '
+		/^interface /{i=$2}
+		i == me && /^[ \t]+ip global [0-9]+/{print $3; exit}
+		i == me && /^[ \t]+ip global[ \t]*$/{print 32767; exit}
+	')
+	if [ -z "$_opt_p" ]; then
+		_opt_r=$(ot_rci)
+		if printf '%s\n' "$_opt_r" | grep -q '^  "global": true'; then
+			_opt_p=$(printf '%s\n' "$_opt_r" | sed -n 's/^  "priority": \([0-9][0-9]*\).*/\1/p' | head -n 1)
+			[ -n "$_opt_p" ] || _opt_p=32767
+		fi
+	fi
+	[ -n "$_opt_p" ] && echo "$_opt_p"
 }
 ot_policy_ispolzuet() { # используется ли OpkgTun0 в пользовательской ip policy (permit global OpkgTun0)
 	ot_ndmc "show running-config" | awk -v me="$OT_ID" '
@@ -1100,18 +1190,21 @@ ot_prio_celevoj() { # нужный приоритет; 1000, если чужих
 	_pc_t=$((_pc_p - 100)); [ "$_pc_t" -gt 1000 ] && _pc_t=1000; [ "$_pc_t" -lt 1 ] && _pc_t=1
 	echo "$_pc_t"
 }
-ot_default_na_tun() { ip route show default 2>/dev/null | grep -q "dev $OT_DEV"; } # основной выход ведёт в наш туннель
+ot_default_na_tun() { ip route show default 2>/dev/null | awk -v d="$OT_DEV" 'NR==1 { for (i=1;i<NF;i++) if ($i=="dev" && $(i+1)==d) f=1 } END { exit(f ? 0 : 1) }'; } # основной выход (только NR==1) ведёт в наш туннель
 ot_wait_default_left() {
 	_wdl_max="${1:-6}"; _wdl_i=0
 	while ot_default_na_tun && [ "$_wdl_i" -lt "$_wdl_max" ]; do _wdl_i=$((_wdl_i + 1)); sleep 1; done
 	! ot_default_na_tun
 }
-ot_gw_route() { # 5.92: после no ip global прошивка убирает маршрут до шлюза туннеля из main — держим точечный /32-маршрут в dev $OT_DEV
+ot_gw_route() { # 5.92+: после no ip global прошивка убирает маршрут до шлюза туннеля из main — держим точечный /32-маршрут в dev $OT_DEV
 	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.77\.'; then
 		ip route replace 10.77.77.1/32 dev "$OT_DEV" 2>/dev/null || true
 	fi
 	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.78\.'; then
 		ip route replace 10.78.77.1/32 dev "$OT_DEV" 2>/dev/null || true
+	fi
+	if ip -4 addr show dev "$OT_DEV" 2>/dev/null | grep -q 'inet 10\.229\.'; then
+		ip route replace 10.229.86.1/32 dev "$OT_DEV" 2>/dev/null || true
 	fi
 }
 ot_prio_proverka() { # убрать основной выход из туннеля: понизить ip global -> 1 -> no ip global (если не в ip policy); на высокий не откатывать
@@ -1120,7 +1213,22 @@ ot_prio_proverka() { # убрать основной выход из тунне�
 	case "$_pp_c" in
 		''|*[!0-9]*)
 			ot_gw_route
-			[ "$_pp_na" = 1 ] && ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+			if [ "$_pp_na" = 1 ]; then
+				if ! ot_policy_ispolzuet; then
+					ot_cmd "interface $OT_ID no ip global" >/dev/null 2>&1 || true
+					ot_wait_default_left 4 || true
+				fi
+				if ot_default_na_tun && ip route show default 2>/dev/null | grep -qv "dev $OT_DEV"; then
+					ip route del default dev "$OT_DEV" 2>/dev/null || true
+				fi
+				ot_gw_route
+				if ot_default_na_tun; then
+					ot_say "ВНИМАНИЕ: основной выход ведёт на $OT_DEV при выключенном ip global — проверьте маршруты роутера"
+				else
+					[ "${QWDTT_OT_NOSAVE:-}" = 1 ] || ot_cmd "system configuration save" >/dev/null 2>&1 || true
+					ot_say "ГОТОВО: петля основного выхода через $OT_DEV снята"
+				fi
+			fi
 			return 0
 			;;
 	esac
@@ -1180,6 +1288,7 @@ ot_prio_proverka() { # убрать основной выход из тунне�
 # Девять команд подключения прошивки. Возврат: 0 — все приняты; 1 — отвергнута первая (создание «interface OpkgTun0»);
 # 2 — отвергнута любая другая.
 ot_nastroit() {
+	_ot_gw_eff=$(ot_gw_for_ip "${_ot_ip:-$(ot_tun_ip)}")
 	OT_PRIO=$(ot_prio_celevoj); [ "$OT_PRIO" = 1000 ] || ot_say "приоритет $OT_ID: $OT_PRIO (у других подключений ip global ниже или близок к 1000)"
 	_on_n=0
 	for _c in "interface $OT_ID" \
@@ -1188,7 +1297,7 @@ ot_nastroit() {
 	          "interface $OT_ID security-level public" \
 	          "interface $OT_ID ip global ${OT_PRIO:-1000}" \
 	          "interface $OT_ID ip address $_ot_ip 255.255.255.0" \
-	          "interface $OT_ID ip gateway $OT_GW" \
+	          "interface $OT_ID ip gateway $_ot_gw_eff" \
 	          "interface $OT_ID ip nat" \
 	          "interface $OT_ID up"; do
 		_on_n=$((_on_n + 1))
@@ -1199,13 +1308,14 @@ ot_nastroit() {
 
 # То же, что ot_nastroit, но без «ip address»: адреса туннеля ещё нет (чистая установка, хешей VK нет).
 ot_nastroit_bez_adresa() {
+	_ot_gw_eff=$(ot_gw_for_ip "$(ot_tun_ip)")
 	OT_PRIO=$(ot_prio_celevoj); [ "$OT_PRIO" = 1000 ] || ot_say "приоритет $OT_ID: $OT_PRIO (у других подключений ip global ниже или близок к 1000)"
 	for _c in "interface $OT_ID" \
 	          "interface $OT_ID rename $OT_DEV" \
 	          "interface $OT_ID description $OT_DESC" \
 	          "interface $OT_ID security-level public" \
 	          "interface $OT_ID ip global ${OT_PRIO:-1000}" \
-	          "interface $OT_ID ip gateway $OT_GW" \
+	          "interface $OT_ID ip gateway $_ot_gw_eff" \
 	          "interface $OT_ID ip nat" \
 	          "interface $OT_ID up"; do
 		ot_cmd "$_c" || return 1
@@ -1418,7 +1528,7 @@ transport_perezapusk() {
 PEER_APIS="${QWDTT_PEER_APIS:-https://cdn.jincomputers.win https://api-ru.meridianvpn.org https://api-fr.meridianvpn.org}"
 # Встроенный подписанный каталог catalog-v1.json (sequence=1, kid=catalog-signing-key-1) —
 # резервный список входов при недоступности внешнего API /v1/params.
-CATALOG_V1_HOSTS="${QWDTT_CATALOG_HOSTS:-62.76.231.231 31.76.11.41 193.47.42.65 138.124.78.252}"
+CATALOG_V1_HOSTS="${QWDTT_CATALOG_HOSTS:-31.77.8.233 31.77.15.49 80.66.72.138 193.47.42.65 138.124.78.252}"
 PEER_API_PIN="${QWDTT_PEER_PIN:-sha256//bYxJBY7Uhz34CkyyssvHci+ihjsypwu//acXo1fsIbw=}"
 PEER_STAMP="${QWDTT_PEER_STAMP:-/opt/var/run/qwdtt-peer-refresh.stamp}"
 PEER_LOCK="${QWDTT_PEER_LOCK:-${RUNTMP:-/tmp/qwdtt-run}/peer-refresh.lock}"
@@ -1491,11 +1601,24 @@ peer_http() (
 	esac
 	set --
 	case "$_pg_base" in *:21947) set -- --pinnedpubkey "$PEER_API_PIN" ;; esac
-	_pg_out=$(printf 'url = "%s"\n' "$_pg_url" | \
-		curl -q -gsS --proto '=https' --retry 0 --max-redirs 0 --max-filesize 32768 -m "$_pg_timeout" "$@" \
-		-H "X-Meridian-Platform: router" -H "X-Meridian-Version: router-ctl" -w '\n%{http_code}' -K - 2>/dev/null) || exit 1
-	[ "$(printf '%s\n' "$_pg_out" | tail -n 1)" = 200 ] || exit 1
-	printf '%s\n' "$_pg_out" | sed '$d'
+	if command -v curl >/dev/null 2>&1; then
+		_pg_out=$(printf 'url = "%s"\n' "$_pg_url" | \
+			curl -q -gsS --proto '=https' --retry 0 --max-redirs 0 --max-filesize 32768 -m "$_pg_timeout" "$@" \
+			-H "X-Meridian-Platform: router" -H "X-Meridian-Version: router-ctl" -w '\n%{http_code}' -K - 2>/dev/null) || exit 1
+		[ "$(printf '%s\n' "$_pg_out" | tail -n 1)" = 200 ] || exit 1
+		printf '%s\n' "$_pg_out" | sed '$d'
+	elif command -v wget >/dev/null 2>&1; then
+		case "$_pg_base" in *:21947) exit 1 ;; esac
+		if command -v timeout >/dev/null 2>&1; then
+			timeout "$_pg_timeout" wget -qO- --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+		elif command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx timeout; then
+			busybox timeout "$_pg_timeout" wget -qO- --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+		else
+			wget -qO- --header="X-Meridian-Platform: router" --header="X-Meridian-Version: router-ctl" "$_pg_url" 2>/dev/null || exit 1
+		fi
+	else
+		exit 1
+	fi
 )
 peer_origin() (
 	set -f
@@ -1509,8 +1632,8 @@ peer_origin() (
 )
 peer_n_auth() { _pn=$(grep -c "Авторизован: assigned_ip" "$LOG" 2>/dev/null); echo "${_pn:-0}"; }
 peer_vernut() { # прежние значения обратно, перезапуск
-	set_conf PEER "$_pr_old_peer" >/dev/null 2>&1
-	[ -n "$_pr_old_raw" ] && set_conf RAW_PEER "$_pr_old_raw" >/dev/null 2>&1
+	[ -n "${_pr_old_peer:-}" ] && set_conf PEER "$_pr_old_peer" >/dev/null 2>&1
+	[ -n "${_pr_old_raw:-}" ] && set_conf RAW_PEER "$_pr_old_raw" >/dev/null 2>&1
 	transport_perezapusk >/dev/null 2>&1
 }
 peer_cmd() {
@@ -1519,7 +1642,9 @@ peer_cmd() {
 	_pr_dry=0; _pr_force=0
 	for _pa in "$@"; do case "$_pa" in --dry) _pr_dry=1 ;; --force) _pr_force=1 ;; *) echo "неизвестный ключ: $_pa"; return 2 ;; esac; done
 	[ -n "${PASSWORD:-}" ] && [ -n "${PEER:-}" ] || { peer_say "в настройках нет PASSWORD или PEER — менять нечего"; return 1; }
-	command -v curl >/dev/null 2>&1 || { peer_say "нет curl — адрес входа не обновить (opkg install curl)"; return 1; }
+	if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1 && [ -z "${CATALOG_V1_HOSTS:-}" ]; then
+		peer_say "нет curl/wget — адрес входа не обновить"; return 1
+	fi
 	mkdir -p "$(dirname "$PEER_LOCK")" 2>/dev/null
 	mkdir "$PEER_LOCK" 2>/dev/null || { peer_say "уже выполняется другой запуск — выхожу"; return 1; }
 	trap 'rmdir "$PEER_LOCK" 2>/dev/null' EXIT INT TERM HUP
@@ -1541,7 +1666,16 @@ peer_cmd() {
 	case "$_pr_host" in ''|*[!A-Za-z0-9.-]*|-*|.*) peer_say "API прислал странный адрес входа — не меняю"; return 1 ;; esac
 	[ "${#_pr_host}" -le 253 ] || { peer_say "API прислал слишком длинный адрес входа — не меняю"; return 1; }
 	_pr_old_peer="$PEER"; _pr_old_raw="${RAW_PEER:-}"
-	_pr_cur="${PEER%:*}"; _pr_port="${PEER##*:}"
+	case "$_pr_old_peer" in *:*) ;; *) peer_say "в PEER нет разделителя ':' — не меняю"; return 1 ;; esac
+	_pr_cur="${_pr_old_peer%:*}"; _pr_port="${_pr_old_peer##*:}"
+	case "$_pr_port" in ''|*[!0-9]*) peer_say "в PEER некорректный порт — не меняю"; return 1 ;; esac
+	[ "$_pr_port" -ge 1 ] && [ "$_pr_port" -le 65535 ] || { peer_say "в PEER порт вне диапазона 1..65535 — не меняю"; return 1; }
+	if [ -n "$_pr_old_raw" ]; then
+		case "$_pr_old_raw" in *:*) ;; *) peer_say "в RAW_PEER нет разделителя ':' — не меняю"; return 1 ;; esac
+		_pr_rport="${_pr_old_raw##*:}"
+		case "$_pr_rport" in ''|*[!0-9]*) peer_say "в RAW_PEER некорректный порт — не меняю"; return 1 ;; esac
+		[ "$_pr_rport" -ge 1 ] && [ "$_pr_rport" -le 65535 ] || { peer_say "в RAW_PEER порт вне диапазона 1..65535 — не меняю"; return 1; }
+	fi
 	if [ "$_pr_host" = "$_pr_cur" ] && { [ -z "$_pr_old_raw" ] || [ "${_pr_old_raw%:*}" = "$_pr_host" ]; }; then
 		peer_say "вход прежний ($_pr_host) — менять нечего"; return 0
 	fi
@@ -1631,16 +1765,32 @@ peer) shift; peer_cmd "$@" ;;
 names) shift; names_cmd "$@" ;;
 hashes)
 	[ -n "$2" ] || { echo "Укажи хэши: meridian-ctl hashes A,B,C"; exit 1; }
-	set_conf VK_HASHES "$2"; echo "Хэши обновлены."; apply ;;
+	case "$2" in *[!A-Za-z0-9_,:-]*) echo "Недопустимые символы в hashes"; exit 1 ;; esac
+	set_conf VK_HASHES "$2" || exit 1; echo "Хэши обновлены."; apply ;;
 n)
 	[ -n "$2" ] || { echo "Укажи число: meridian-ctl n 48"; exit 1; }
-	set_conf N "$2"; echo "Потоков: $2"; apply ;;
+	case "$2" in *[!0-9]*) echo "Значение n должно быть числом"; exit 1 ;; esac
+	[ "${#2}" -le 4 ] && [ "$2" -ge 1 ] && [ "$2" -le 1024 ] || { echo "Значение n вне диапазона 1..1024"; exit 1; }
+	set_conf N "$2" || exit 1; echo "Потоков: $2"; apply ;;
 server)
 	[ -n "$2" ] || { echo "Укажи адрес: meridian-ctl server IP:PORT"; exit 1; }
-	set_conf PEER "$2"; echo "Сервер: $2"; apply ;;
+	_sv_port="${2##*:}"
+	_sv_host="${2%:*}"
+	case "$2" in *:*) ;; *) echo "Формат server: HOST:PORT"; exit 1 ;; esac
+	case "$_sv_port" in ''|*[!0-9]*) echo "Недопустимый порт в server"; exit 1 ;; esac
+	[ "${#_sv_port}" -le 5 ] && [ "$_sv_port" -ge 1 ] && [ "$_sv_port" -le 65535 ] || { echo "Порт вне диапазона 1..65535"; exit 1; }
+	case "$_sv_host" in
+		\[*\])
+			_sv_in="${_sv_host#[}"; _sv_in="${_sv_in%]}"
+			case "$_sv_in" in ''|*[!0-9A-Fa-f:]*) echo "Недопустимый IPv6-адрес в server"; exit 1 ;; esac ;;
+		''|*[!A-Za-z0-9.-]*) echo "Недопустимый хост в server"; exit 1 ;;
+	esac
+	set_conf PEER "$2" || exit 1; echo "Сервер: $2"; apply ;;
 delay)
 	[ -n "$2" ] || { echo "Укажи минуты: meridian-ctl delay 2"; exit 1; }
-	set_conf DELAY_MIN "$2"; echo "Задержка автозапуска: $2 мин" ;;
+	case "$2" in *[!0-9]*) echo "Значение delay должно быть числом"; exit 1 ;; esac
+	[ "${#2}" -le 4 ] && [ "$2" -ge 0 ] && [ "$2" -le 1440 ] || { echo "Значение delay вне диапазона 0..1440"; exit 1; }
+	set_conf DELAY_MIN "$2" || exit 1; echo "Задержка автозапуска: $2 мин" ;;
 mode)
 	[ -n "$2" ] || { echo "Укажи режим: meridian-ctl mode wg|raw"; exit 1; }
 	case "$2" in
