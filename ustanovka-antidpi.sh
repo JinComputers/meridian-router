@@ -2,7 +2,7 @@
 # ustanovka-antidpi.sh — исполнитель установки анти-DPI Кота 1 на Entware
 # (Keenetic): движок meridian-antidpi, meridian-antidpi-ctl (группы, договор с
 # панелью как на OpenWrt), автозапуск S51meridian-antidpi и независимое правило
-# NFQUEUE 500. Зовётся кнопкой «Обновить веб-панель» через KOMPONENTY и
+# NFQUEUE 500. Зовётся автообновлением через KOMPONENTY и
 # установщиком. Владелец 29.09.2026: «запушить всем по кнопкам в панели…
 # аккуратно с антиDPI, у некоторых может быть установлен nfqws2».
 #
@@ -418,7 +418,7 @@ already_effective() {
   return 0
 }
 # УЖЕ СТОИТ ровно это — решаем по манифесту, ДО скачивания: исполнитель
-# зовётся каждым нажатием «Обновить веб-панель» (в KOMPONENTY «-»), качать
+# зовётся при обновлении компонентов (в KOMPONENTY «-»), качать
 # каждый раз 2–3 МБ движка ради сверки незачем.
 if [ -n "$(manifest_sha "meridian-antidpi-$ARCH")" ] && \
    { [ "$(sha "$ENG")" = "$(manifest_sha "meridian-antidpi-$ARCH")" ] || [ "$PRESERVE_ENGINE" = 1 ]; } && \
