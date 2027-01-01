@@ -295,7 +295,20 @@ pereezd_sdelat() {
 	pereezd_zapis "копия конфига: $_kopiya"
 	trap na_signal_pereezd INT TERM HUP
 
-	sed -i "/^[[:space:]]*RELAY_PEER=/!s|$PEREEZD_STARY|$PEREEZD_NOVY|g" "$PEREEZD_CONF" 2>/dev/null
+	_pt="$PEREEZD_CONF"; _pn=0
+	while [ -L "$_pt" ] && [ "$_pn" -lt 5 ]; do
+		_pl=$(readlink "$_pt" 2>/dev/null); [ -n "$_pl" ] || break
+		case "$_pl" in /*) _pt="$_pl" ;; *) _pt="${_pt%/*}/$_pl" ;; esac
+		_pn=$((_pn + 1))
+	done
+	_ptmp="$_pt.tmp.$$"
+	: > "$_ptmp" 2>/dev/null
+	chmod 600 "$_ptmp" 2>/dev/null
+	if sed "/^[[:space:]]*RELAY_PEER=/!s|$PEREEZD_STARY|$PEREEZD_NOVY|g" "$PEREEZD_CONF" > "$_ptmp" 2>/dev/null && [ -s "$_ptmp" ]; then
+		mv -f "$_ptmp" "$_pt" 2>/dev/null && chmod 600 "$_pt" 2>/dev/null
+	else
+		rm -f "$_ptmp" 2>/dev/null
+	fi
 	pereezd_zapis "после правки: $(grep -E '^[[:space:]]*(RAW_)?PEER=' "$PEREEZD_CONF" 2>/dev/null | tr '\n' ' ')"
 
 	# keep build — только если движок умеет. Парк движок не обновляет, в нём

@@ -1577,7 +1577,11 @@ status() {
 opkgtun_dobrat() {
 	[ "${RAW_TUN:-}" = "opkgtun0" ] || return 0
 	command -v ndmc >/dev/null 2>&1 || return 0
-	_od_r=$(wget -qO- http://localhost:79/rci/show/interface/OpkgTun0 2>/dev/null) || _od_r=""
+	if command -v timeout >/dev/null 2>&1; then
+		_od_r=$(timeout 5 wget -qO- http://localhost:79/rci/show/interface/OpkgTun0 2>/dev/null) || _od_r=""
+	else
+		_od_r=$(wget -q -T 5 -O- http://localhost:79/rci/show/interface/OpkgTun0 2>/dev/null) || _od_r=""
+	fi
 	# 5.53: подключение могло быть создано без адреса (чистая установка) — тогда дописываем адрес, пока оно не
 	# станет connected=yes. Чужое подключение (описание не «Meridian») ensure не трогает сам.
 	case "$_od_r" in *'"id": "OpkgTun0"'*)

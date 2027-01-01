@@ -70,6 +70,15 @@ EOF
 }
 
 set_conf() { # ключ значение
+# Защита от инъекций в конфиг: отвергаем управляющие и спецсимволы shell/двойных кавычек.
+_sc_nl='
+'
+_sc_cr=$(printf '\r')
+case "$2" in
+	*"$_sc_nl"*|*"$_sc_cr"*|*'"'*|*'$'*|*'`'*|*'\'*)
+		echo "НЕДОПУСТИМОЕ значение для $1" >&2
+		return 1 ;;
+esac
 # Без `sed -i`: ключ есть не в каждой сборке BusyBox, а неудача правки конфига
 # выглядит как «команда прошла» — значение просто не меняется. Через временный
 # файл рядом и mv: заодно замена становится атомарной.
@@ -85,8 +94,8 @@ set_conf() { # ключ значение
 # испорченные права на старых роутерах.
 if grep -q "^$1=" "$CONF" 2>/dev/null; then
 # 26.10.2026: qwdtt.conf стал симлинком на meridian.conf. `mv` поверх симлинка
-# заменил бы сам симлинк обычным файлом (два разных файла). Идём до настоящего
-# файла и заменяем его; сам симлинк остаётся. Цепочка не длиннее 5 звеньев.
+# заменил бы сам симлик обычным файлом (два разных файла). Идём до настоящего
+# файла и замениваем его; сам симлинк остаётся. Цепочка не длиннее 5 звеньев.
 _rt="$CONF"; _rn=0
 while [ -L "$_rt" ] && [ "$_rn" -lt 5 ]; do
 	_rl=$(readlink "$_rt" 2>/dev/null); [ -n "$_rl" ] || break
@@ -96,8 +105,12 @@ done
 	tmp="$_rt.tmp.$$"
 	: > "$tmp" 2>/dev/null
 	chmod 600 "$tmp" 2>/dev/null
-	if sed "s|^$1=.*|$1=\"$2\"|" "$CONF" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-		mv -f "$tmp" "$_rt"
+	if SC_KEY="$1" SC_VAL="$2" awk '
+		BEGIN { k = ENVIRON["SC_KEY"]; v = ENVIRON["SC_VAL"]; prefix = k "="; plen = length(prefix) }
+		substr($0, 1, plen) == prefix { print k "=\"" v "\""; next }
+		{ print }
+	' "$CONF" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+		mv -f "$tmp" "$_rt" || { rm -f "$tmp"; echo "НЕ УДАЛОСЬ заменить $CONF" >&2; return 1; }
 		chmod 600 "$_rt" 2>/dev/null
 	else
 		rm -f "$tmp"
@@ -1724,16 +1737,32 @@ peer) shift; peer_cmd "$@" ;;
 names) shift; names_cmd "$@" ;;
 hashes)
 	[ -n "$2" ] || { echo "Укажи хэши: meridian-ctl hashes A,B,C"; exit 1; }
-	set_conf VK_HASHES "$2"; echo "Хэши обновлены."; apply ;;
+	case "$2" in *[!A-Za-z0-9_,:-]*) echo "Недопустимые символы в hashes"; exit 1 ;; esac
+	set_conf VK_HASHES "$2" || exit 1; echo "Хэши обновлены."; apply ;;
 n)
 	[ -n "$2" ] || { echo "Укажи число: meridian-ctl n 48"; exit 1; }
-	set_conf N "$2"; echo "Потоков: $2"; apply ;;
+	case "$2" in *[!0-9]*) echo "Значение n должно быть числом"; exit 1 ;; esac
+	[ "${#2}" -le 4 ] && [ "$2" -ge 1 ] && [ "$2" -le 1024 ] || { echo "Значение n вне диапазона 1..1024"; exit 1; }
+	set_conf N "$2" || exit 1; echo "Потоков: $2"; apply ;;
 server)
 	[ -n "$2" ] || { echo "Укажи адрес: meridian-ctl server IP:PORT"; exit 1; }
-	set_conf PEER "$2"; echo "Сервер: $2"; apply ;;
+	_sv_port="${2##*:}"
+	_sv_host="${2%:*}"
+	case "$2" in *:*) ;; *) echo "Формат server: HOST:PORT"; exit 1 ;; esac
+	case "$_sv_port" in ''|*[!0-9]*) echo "Недопустимый порт в server"; exit 1 ;; esac
+	[ "${#_sv_port}" -le 5 ] && [ "$_sv_port" -ge 1 ] && [ "$_sv_port" -le 65535 ] || { echo "Порт вне диапазона 1..65535"; exit 1; }
+	case "$_sv_host" in
+		\[*\])
+			_sv_in="${_sv_host#[}"; _sv_in="${_sv_in%]}"
+			case "$_sv_in" in ''|*[!0-9A-Fa-f:]*) echo "Недопустимый IPv6-адрес в server"; exit 1 ;; esac ;;
+		''|*[!A-Za-z0-9.-]*) echo "Недопустимый хост в server"; exit 1 ;;
+	esac
+	set_conf PEER "$2" || exit 1; echo "Сервер: $2"; apply ;;
 delay)
 	[ -n "$2" ] || { echo "Укажи минуты: meridian-ctl delay 2"; exit 1; }
-	set_conf DELAY_MIN "$2"; echo "Задержка автозапуска: $2 мин" ;;
+	case "$2" in *[!0-9]*) echo "Значение delay должно быть числом"; exit 1 ;; esac
+	[ "${#2}" -le 4 ] && [ "$2" -ge 0 ] && [ "$2" -le 1440 ] || { echo "Значение delay вне диапазона 0..1440"; exit 1; }
+	set_conf DELAY_MIN "$2" || exit 1; echo "Задержка автозапуска: $2 мин" ;;
 mode)
 	[ -n "$2" ] || { echo "Укажи режим: meridian-ctl mode wg|raw"; exit 1; }
 	case "$2" in
