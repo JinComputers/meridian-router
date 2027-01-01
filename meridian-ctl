@@ -966,10 +966,64 @@ ITEMS_EOF
 	echo ""
 	echo "Доустанавливаю недостающее:"
 	FAILED=0
+	_V3_MARK="/opt/var/lib/meridian-kmod/v3-installed"
 	while read -r SRC DST MIN KIND; do
 		[ -n "$SRC" ] || continue
-		if fetch_to_target "$SRC" "$DST" "$MIN" "$KIND"; then
+		if [ -d "$ENT_DIR" ] && [ "$DST" = "$ENT_DIR/S99qwdtt" ] && [ -f "$DST" ] && grep -q '^# MERIDIAN-KMOD-BEGIN' "$DST" 2>/dev/null; then
+			_init_st="$DST.v3-staged.$$"
+			rm -f "$_init_st" "$DST.incoming" 2>/dev/null || true
+			if fetch_to_target "$SRC" "$_init_st" "$MIN" "$KIND"; then
+				if ! grep -q '^# MERIDIAN-KMOD-BEGIN' "$_init_st" 2>/dev/null; then
+					{
+						head -n 1 "$_init_st"
+						awk '/^# MERIDIAN-KMOD-BEGIN/{p=1} p{print} /^# MERIDIAN-KMOD-END/{p=0; exit}' "$DST"
+						tail -n +2 "$_init_st"
+					} > "$DST.incoming"
+				else
+					cp "$_init_st" "$DST.incoming"
+				fi
+				rm -f "$_init_st" 2>/dev/null || true
+				if [ -s "$DST.incoming" ] && grep -q '^# MERIDIAN-KMOD-BEGIN' "$DST.incoming" 2>/dev/null && grep -q '^# MERIDIAN-KMOD-END' "$DST.incoming" 2>/dev/null && chmod +x "$DST.incoming" && sh -n "$DST.incoming" 2>/dev/null && mv -f "$DST.incoming" "$DST"; then
+					echo "  поставлено (блок режима ядра v3 сохранён): $DST"
+					if [ -f "$_V3_MARK" ] && command -v sha256sum >/dev/null 2>&1; then
+						_v3_isha=$(sha256sum "$DST" 2>/dev/null | awk '{print $1}')
+						case "$_v3_isha" in ''|*[!0-9a-f]*) _v3_isha="" ;; esac
+						if [ "${#_v3_isha}" -eq 64 ] && [ "$(wc -l < "$_V3_MARK" 2>/dev/null | tr -d ' ')" -ge 5 ]; then
+							awk -v s="$_v3_isha" 'NR==5{print s; next} {print}' "$_V3_MARK" > "$_V3_MARK.new" 2>/dev/null && \
+								mv -f "$_V3_MARK.new" "$_V3_MARK" 2>/dev/null || rm -f "$_V3_MARK.new" 2>/dev/null
+						fi
+					fi
+				else
+					rm -f "$DST.incoming" 2>/dev/null || true
+					echo "  НЕ ВЫШЛО:   $DST (не удалось сохранить блок режима ядра v3)"
+					FAILED=1
+				fi
+			else
+				rm -f "$_init_st" "$DST.incoming" 2>/dev/null || true
+				echo "  НЕ ВЫШЛО:   $DST"
+				FAILED=1
+			fi
+		elif fetch_to_target "$SRC" "$DST" "$MIN" "$KIND"; then
 			echo "  поставлено: $DST"
+			# Синхронизируем meridian-kmod-client и строку 2 v3-installed при обновлении клиента на Entware v3.
+			if [ -d "$ENT_DIR" ] && [ "$DST" = "$BINDIR/qwdtt" ] && [ -f "$_V3_MARK" ] && [ -f "$DST" ]; then
+				_v3_cli="/opt/bin/meridian-kmod-client"
+				if cp -f "$DST" "$_v3_cli.new" 2>/dev/null; then
+					chmod 755 "$_v3_cli.new" 2>/dev/null || true
+					if mv -f "$_v3_cli.new" "$_v3_cli" 2>/dev/null; then
+						if command -v sha256sum >/dev/null 2>&1; then
+							_v3_csha=$(sha256sum "$_v3_cli" 2>/dev/null | awk '{print $1}')
+							case "$_v3_csha" in ''|*[!0-9a-f]*) _v3_csha="" ;; esac
+							if [ "${#_v3_csha}" -eq 64 ] && [ "$(wc -l < "$_V3_MARK" 2>/dev/null | tr -d ' ')" -ge 2 ]; then
+								awk -v s="$_v3_csha" 'NR==2{print s; next} {print}' "$_V3_MARK" > "$_V3_MARK.new" 2>/dev/null && \
+									mv -f "$_V3_MARK.new" "$_V3_MARK" 2>/dev/null || rm -f "$_V3_MARK.new" 2>/dev/null
+							fi
+						fi
+					else
+						rm -f "$_v3_cli.new" 2>/dev/null || true
+					fi
+				fi
+			fi
 			# Эталон движка пишем ТОЛЬКО когда сумма подтверждена манифестом.
 			if [ "$SRC" = "meridian-route" ]; then
 				ESHA="$ROUTE_SHA"

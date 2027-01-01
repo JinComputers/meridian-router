@@ -4346,6 +4346,18 @@ setup_initd() {
 		mv -f "$INITD.incoming" "$INITD" || die "Не подменить $INITD"
 		chmod +x "$INITD"
 		case "$INITD" in
+			*/S99qwdtt)
+				if [ "${PLATFORM:-}" = "entware" ] && [ -f /opt/var/lib/meridian-kmod/v3-installed ] && command -v sha256sum >/dev/null 2>&1; then
+					_v3_isha=$(sha256sum "$INITD" 2>/dev/null | awk '{print $1}')
+					case "$_v3_isha" in ''|*[!0-9a-f]*) _v3_isha="" ;; esac
+					if [ "${#_v3_isha}" -eq 64 ] && [ "$(wc -l < /opt/var/lib/meridian-kmod/v3-installed 2>/dev/null | tr -d ' ')" -ge 5 ]; then
+						awk -v s="$_v3_isha" 'NR==5{print s; next} {print}' /opt/var/lib/meridian-kmod/v3-installed > /opt/var/lib/meridian-kmod/v3-installed.new 2>/dev/null && \
+							mv -f /opt/var/lib/meridian-kmod/v3-installed.new /opt/var/lib/meridian-kmod/v3-installed 2>/dev/null || rm -f /opt/var/lib/meridian-kmod/v3-installed.new 2>/dev/null
+					fi
+				fi
+				;;
+		esac
+		case "$INITD" in
 			/etc/init.d/*) "$INITD" enable 2>/dev/null || true; "$INITD" start 2>/dev/null || true
 			               say "Автозапуск клиента (OpenWRT): включён" ;;
 			*)             say "Автозапуск клиента (Entware): включён"; "$INITD" start || true ;;
@@ -6588,15 +6600,24 @@ install_kmod_entware() {
     etap "Ставлю режим ядра v3 (если поддерживается моделью)…"
     _kmod_base=""
     _kmod3_tmp="/tmp/meridian-kmod-v3.$$.sh"
+    _kmod_log="${QWDTT_INSTALL_LOG:-/dev/null}"
     for _kb in $BASE_URLS; do
-        if wget -qO "$_kmod3_tmp" "$_kb/kmod/ustanovka-kmod-v3.sh" 2>/dev/null && [ -s "$_kmod3_tmp" ]; then
+        _kmod_dl_ok=0
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL --connect-timeout 5 --max-time 30 -o "$_kmod3_tmp" "$_kb/kmod/ustanovka-kmod-v3.sh" 2>>"$_kmod_log" && _kmod_dl_ok=1
+        elif command -v timeout >/dev/null 2>&1; then
+            timeout 30 wget -qO "$_kmod3_tmp" "$_kb/kmod/ustanovka-kmod-v3.sh" 2>>"$_kmod_log" && _kmod_dl_ok=1
+        else
+            wget -qO "$_kmod3_tmp" "$_kb/kmod/ustanovka-kmod-v3.sh" 2>>"$_kmod_log" && _kmod_dl_ok=1
+        fi
+        if [ "$_kmod_dl_ok" = 1 ] && [ -s "$_kmod3_tmp" ] && head -n 1 "$_kmod3_tmp" 2>/dev/null | grep -q '^#!'; then
             _kmod_base="$_kb/kmod"
             break
         fi
         rm -f "$_kmod3_tmp"
     done
     [ -n "$_kmod_base" ] || { say "Режим ядра v3: установщик недоступен, остаётся штатный клиент."; return 0; }
-    if sh "$_kmod3_tmp" "$_kmod_base" >/dev/null 2>&1; then
+    if sh "$_kmod3_tmp" "$_kmod_base" >>"$_kmod_log" 2>&1; then
         QWDTT_VERBOSE=1 say "Режим ядра (v3) активирован."
     else
         say "Режим ядра v3 для этой модели/ядра не активирован — остаётся штатный клиент."

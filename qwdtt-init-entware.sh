@@ -1525,8 +1525,22 @@ STOPFLAG="/opt/var/run/qwdtt.stopped"
 
 stop_internal() {
 	[ -f "$PENDF" ] && kill "$(cat "$PENDF")" 2>/dev/null; rm -f "$PENDF"
-	[ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null; rm -f "$PIDF"
-	for p in $(ps w | grep -E '[q]wdtt (-peer|-mode)' | awk '{print $1}'); do kill -9 "$p" 2>/dev/null; done
+	if [ -f "$PIDF" ]; then
+		_spid=$(cat "$PIDF" 2>/dev/null)
+		if [ -n "$_spid" ]; then
+			kill "$_spid" 2>/dev/null
+			_sw=0
+			while [ "$_sw" -lt 2 ] && kill -0 "$_spid" 2>/dev/null; do
+				sleep 1
+				_sw=$((_sw + 1))
+			done
+		fi
+		rm -f "$PIDF"
+	fi
+	for p in $(ps w | grep -E '(qwdtt|meridian-kmod-client) (-peer|-mode)' | grep -v grep | awk '{print $1}'); do
+		[ "$p" = "$$" ] && continue
+		kill -9 "$p" 2>/dev/null
+	done
 	# NAT снимаем последним: пока процесс жив, правило ещё нужно. Иначе
 	# правила копились бы с каждым перезапуском.
 	remove_masq
