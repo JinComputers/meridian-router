@@ -852,7 +852,7 @@ MERIDIAN_ROUTEROS_COMMAND
     [ -n "${MERIDIAN_PLATFORM:-}" ] && [ -z "${QWDTT_PLATFORM:-}" ] && QWDTT_PLATFORM="$MERIDIAN_PLATFORM"
     if [ -z "${QWDTT_PLATFORM:-}" ] && [ ! -d /opt/etc/init.d ] && [ ! -d /opt/bin ] && [ ! -f /etc/rc.common ] && [ ! -x /sbin/procd ] && [ ! -x /usr/sbin/procd ] && command -v dpkg >/dev/null 2>&1; then
         h=$(mktemp /tmp/meridian-linux-helper.XXXXXXXX) || return 1
-        if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 10 --max-time 120 -o "$h" "https://raw.githubusercontent.com/JinComputers/meridian-linux/549f4b1d82a24b9dcefd1c2f6f72917b983e04fd/meridian-linux-install.sh"; else wget -q -T 30 -O "$h" "https://raw.githubusercontent.com/JinComputers/meridian-linux/549f4b1d82a24b9dcefd1c2f6f72917b983e04fd/meridian-linux-install.sh"; fi &&
+        if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 10 --max-time 120 -o "$h" "https://raw.githubusercontent.com/JinComputers/meridian-linux/549f4b1d82a24b9dcefd1c2f6f72917b983e04fd/meridian-linux-install.sh"; elif command -v timeout >/dev/null 2>&1; then timeout 120 wget -q -O "$h" "https://raw.githubusercontent.com/JinComputers/meridian-linux/549f4b1d82a24b9dcefd1c2f6f72917b983e04fd/meridian-linux-install.sh"; else wget -q -O "$h" "https://raw.githubusercontent.com/JinComputers/meridian-linux/549f4b1d82a24b9dcefd1c2f6f72917b983e04fd/meridian-linux-install.sh"; fi &&
         [ "$(sha256sum "$h" | cut -d' ' -f1)" = "0e9c3aceda8f23af4366aba5b315f6d1431cfde8656282d2c722f254e046eba6" ] || { rm -f "$h"; echo "Meridian: ошибка загрузки установщика Linux" >&2; return 1; }
         sh "$h" "$@"; rc=$?; rm -f "$h"; return "$rc"
     fi
@@ -877,7 +877,9 @@ MERIDIAN_ROUTEROS_COMMAND
 		if command -v curl >/dev/null 2>&1; then
 			curl -q -fsSL --connect-timeout 10 --max-time 90 -o "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
 		fi
-		wget -q -T 30 -O "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 60 wget -q -O "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
+		fi
 		wget -q -O "$1" "$2" 2>/dev/null && [ -s "$1" ] && return 0
 		return 1
 	}

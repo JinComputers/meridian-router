@@ -15,6 +15,7 @@ fi
 
 CORE_SCRIPTS=(
   install.sh
+  m.sh
   meridian-ctl
   qwdtt-ctl
   meridian-init-entware.sh
