@@ -248,8 +248,21 @@ pereezd_perezapusk() {
 	fi
 }
 
+pereezd_tunnel_gw() {
+	_ips=$(ip -4 addr show 2>/dev/null || ifconfig 2>/dev/null)
+	if printf '%s\n' "$_ips" | grep -qE 'inet (addr:)?10\.78\.'; then
+		printf '%s\n' "10.78.77.1"
+	elif printf '%s\n' "$_ips" | grep -qE 'inet (addr:)?10\.77\.'; then
+		printf '%s\n' "10.77.77.1"
+	elif printf '%s\n' "$_ips" | grep -qE 'inet (addr:)?10\.229\.'; then
+		printf '%s\n' "10.229.86.1"
+	else
+		printf '%s\n' "10.77.77.1"
+	fi
+}
+
 pereezd_tunnel_zhiv() {
-	ping -c 1 -w 3 10.77.77.1 > /dev/null 2>&1
+	ping -c 1 -w 3 "$(pereezd_tunnel_gw)" > /dev/null 2>&1
 }
 
 # pereezd_nuzhen — ДВЕ проверки файла и ничего больше. Это и есть та самая
