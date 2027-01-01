@@ -5,6 +5,33 @@
 # Коды: 0 — всё на месте; 1 — не смог добавить ни одного; 2 — не узнали (нет сервера DNS).
 [ "$#" -eq 0 ] || { echo "аргументов не принимаю"; exit 2; }
 say() { echo "[napryamuyu] $1"; }
+local_ipv4() {
+	if command -v ip >/dev/null 2>&1; then
+		ip -4 addr show 2>/dev/null | awk '$1 == "inet" { split($2, a, "/"); print a[1] }'
+		return 0
+	fi
+	if command -v ifconfig >/dev/null 2>&1; then
+		ifconfig 2>/dev/null | sed -n 's/.*addr:\([0-9][0-9.]*\).*/\1/p'
+		ifconfig 2>/dev/null | sed -n 's/.*inet \([0-9][0-9.]*\).*/\1/p'
+		return 0
+	fi
+	return 1
+}
+same_net16() {
+	_addrs=$(local_ipv4) || return 1
+	[ -n "$_addrs" ] || return 1
+	echo "$_addrs" | awk -v gw="$1" '
+		BEGIN { split(gw, g, ".") }
+		{ split($1, o, "."); if (o[1] == g[1] && o[2] == g[2]) { found = 1 } }
+		END { exit found ? 0 : 1 }'
+}
+_napr_default_bases=""
+for _ip in 10.78.77.1 10.77.77.1; do
+	if same_net16 "$_ip"; then
+		_napr_default_bases="${_napr_default_bases:+$_napr_default_bases }http://$_ip:8080/bin"
+	fi
+done
+_napr_default_bases="${_napr_default_bases:+$_napr_default_bases }http://45.10.247.23/bin https://raw.githubusercontent.com/JinComputers/meridian-router/entware http://138.124.78.252:8080/bin"
 DOMENY="keenetic.ru keenetic.com keenetic.pro keenetic.link keenetic.name keenetic.io netcraze.ru netcraze.com netcraze.link netcraze.pro netcraze.club netcraze.io netcraze.name crazedns.ru omni.ru"
 # СНИМКИ «RU НАПРЯМУЮ» ДЛЯ ДВИЖКА KEENETIC (08.10.2026). Движок грузит ru-ranges/ru-domains только с суммой, зашитой
 # в нём самом; клал их лишь ustanovka-route.sh, и только при смене версии движка — роутеры, где движок поставил
@@ -22,7 +49,7 @@ if [ -f "$ENG" ]; then
 		_d=/opt/etc/qwdtt/$_f
 		if [ -f "$_d" ] && sha_ok "$(sha256sum "$_d" | cut -d' ' -f1)"; then continue; fi
 		_ok=0
-		for _b in http://10.77.77.1:8080/bin http://45.10.247.23/bin https://raw.githubusercontent.com/JinComputers/meridian-router/entware http://138.124.78.252:8080/bin; do
+		for _b in $_napr_default_bases; do
 			rm -f "$_d.new"
 			if command -v curl >/dev/null 2>&1; then curl -fsS -m 60 -o "$_d.new" "$_b/$_f" 2>/dev/null; fi
 			# BusyBox: wget -T на части сборок падает (Segmentation fault) — тогда без -T, но под timeout, если он есть
@@ -45,7 +72,7 @@ fi
 FIXED_OK=0
 if [ -f "$ENG" ] && grep -q 'ru-whitelist\.txt' "$ENG" 2>/dev/null; then
 	_rd=${NAPR_RUDIR:-/opt/etc/qwdtt}
-	_bases=${NAPR_BASES:-"http://10.77.77.1:8080/bin http://45.10.247.23/bin https://raw.githubusercontent.com/JinComputers/meridian-router/entware http://138.124.78.252:8080/bin"}
+	_bases=${NAPR_BASES:-"$_napr_default_bases"}
 	fetch_to() { # $1 url, $2 файл
 		rm -f "$2"
 		if command -v curl >/dev/null 2>&1; then curl -fsS -m 60 -o "$2" "$1" 2>/dev/null; fi

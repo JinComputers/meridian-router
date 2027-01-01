@@ -6600,23 +6600,46 @@ install_kmod_entware() {
     etap "Ставлю режим ядра v3 (если поддерживается моделью)…"
     _kmod_base=""
     _kmod3_tmp="/tmp/meridian-kmod-v3.$$.sh"
+    _kmod_sums_tmp="/tmp/meridian-kmod-sums.$$"
     _kmod_log="${QWDTT_INSTALL_LOG:-/dev/null}"
     for _kb in $BASE_URLS; do
         _kmod_dl_ok=0
+        _kmod_sums_ok=0
         if command -v curl >/dev/null 2>&1; then
             curl -fsSL --connect-timeout 5 --max-time 30 -o "$_kmod3_tmp" "$_kb/kmod/ustanovka-kmod-v3.sh" 2>>"$_kmod_log" && _kmod_dl_ok=1
+            [ "$_kmod_dl_ok" = 1 ] && curl -fsSL --connect-timeout 5 --max-time 15 -o "$_kmod_sums_tmp" "$_kb/kmod/SHA256SUMS" 2>>"$_kmod_log" && _kmod_sums_ok=1
         elif command -v timeout >/dev/null 2>&1; then
             timeout 30 wget -qO "$_kmod3_tmp" "$_kb/kmod/ustanovka-kmod-v3.sh" 2>>"$_kmod_log" && _kmod_dl_ok=1
+            [ "$_kmod_dl_ok" = 1 ] && timeout 15 wget -qO "$_kmod_sums_tmp" "$_kb/kmod/SHA256SUMS" 2>>"$_kmod_log" && _kmod_sums_ok=1
         else
             wget -qO "$_kmod3_tmp" "$_kb/kmod/ustanovka-kmod-v3.sh" 2>>"$_kmod_log" && _kmod_dl_ok=1
+            [ "$_kmod_dl_ok" = 1 ] && wget -qO "$_kmod_sums_tmp" "$_kb/kmod/SHA256SUMS" 2>>"$_kmod_log" && _kmod_sums_ok=1
         fi
         if [ "$_kmod_dl_ok" = 1 ] && [ -s "$_kmod3_tmp" ] && head -n 1 "$_kmod3_tmp" 2>/dev/null | grep -q '^#!'; then
-            _kmod_base="$_kb/kmod"
-            break
+            _kmod_sha_ok=0
+            if [ "$_kmod_sums_ok" = 1 ] && [ -s "$_kmod_sums_tmp" ]; then
+                _kmod_want=$(awk '$2 == "ustanovka-kmod-v3.sh" || $2 == "*ustanovka-kmod-v3.sh" || $2 == "./ustanovka-kmod-v3.sh" { print $1; exit }' "$_kmod_sums_tmp")
+                _kmod_got=$(sha256sum "$_kmod3_tmp" 2>/dev/null | awk '{ print $1 }')
+                case "$_kmod_want" in
+                    *[!0-9a-f]*|'') ;;
+                    *)
+                        if [ "${#_kmod_want}" -eq 64 ] && [ "$_kmod_got" = "$_kmod_want" ]; then
+                            _kmod_sha_ok=1
+                        else
+                            say "Режим ядра v3: контрольная сумма ustanovka-kmod-v3.sh с $_kb не совпала, пропускаю зеркало."
+                        fi
+                        ;;
+                esac
+            fi
+            if [ "$_kmod_sha_ok" = 1 ]; then
+                _kmod_base="$_kb/kmod"
+                rm -f "$_kmod_sums_tmp"
+                break
+            fi
         fi
-        rm -f "$_kmod3_tmp"
+        rm -f "$_kmod3_tmp" "$_kmod_sums_tmp"
     done
-    [ -n "$_kmod_base" ] || { say "Режим ядра v3: установщик недоступен, остаётся штатный клиент."; return 0; }
+    [ -n "$_kmod_base" ] || { say "Режим ядра v3: установщик недоступен или не прошёл проверку SHA256SUMS, остаётся штатный клиент."; return 0; }
     if sh "$_kmod3_tmp" "$_kmod_base" >>"$_kmod_log" 2>&1; then
         QWDTT_VERBOSE=1 say "Режим ядра (v3) активирован."
     else
